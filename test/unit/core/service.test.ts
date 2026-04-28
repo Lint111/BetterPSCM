@@ -4,6 +4,14 @@ import { InMemoryStagingStore } from '../../../src/core/stagingStore';
 import type { PlasticBackend } from '../../../src/core/backend';
 import type { StatusResult, NormalizedChange } from '../../../src/core/types';
 
+vi.mock('../../../src/core/staleDetection', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../src/core/staleDetection')>();
+	return {
+		...actual,
+		isFileStale: vi.fn().mockResolvedValue(false),
+	};
+});
+
 function mockBackend(changes: NormalizedChange[] = []): PlasticBackend {
 	return {
 		name: 'mock',
@@ -208,6 +216,134 @@ describe('PlasticService — checkin', () => {
 		]);
 		await expect(service.checkin({ comment: 'test' }))
 			.rejects.toThrow('No files staged');
+	});
+
+	it('checkin proactively excludes stale checkedOut files when workspaceRoot is set', async () => {
+		const { isFileStale } = await import('../../../src/core/staleDetection');
+		vi.mocked(isFileStale).mockResolvedValueOnce(true);  // Assets/stale.cs → stale
+		vi.mocked(isFileStale).mockResolvedValueOnce(false); // Assets/real.cs → truly changed
+
+		backend = mockBackend([
+			{ path: 'Assets/foo.cs', changeType: 'changed', dataType: 'File' },
+			{ path: 'Assets/stale.cs', changeType: 'checkedOut', dataType: 'File' },
+			{ path: 'Assets/real.cs', changeType: 'checkedOut', dataType: 'File' },
+		]) as ReturnType<typeof mockBackend>;
+		store = new InMemoryStagingStore();
+		const service = new PlasticService(backend, store, '/fake/workspace');
+
+		const result = await service.checkin({ comment: 'test', all: true });
+
+		// Stale file excluded, undo checkout called
+		expect(result.autoExcluded).toContain('Assets/stale.cs');
+		expect(backend.undoCheckout).toHaveBeenCalledWith(['Assets/stale.cs']);
+		// Non-stale checkedOut and changed files still committed
+		expect(backend.checkin).toHaveBeenCalledWith(
+			['Assets/foo.cs', 'Assets/real.cs'],
+			'test',
+		);
+	});
+
+	it('checkin skips stale detection when workspaceRoot is not set', async () => {
+		const { isFileStale } = await import('../../../src/core/staleDetection');
+		vi.mocked(isFileStale).mockClear();
+
+		backend = mockBackend([
+			{ path: 'Assets/foo.cs', changeType: 'changed', dataType: 'File' },
+			{ path: 'Assets/stale.cs', changeType: 'checkedOut', dataType: 'File' },
+		]) as ReturnType<typeof mockBackend>;
+		store = new InMemoryStagingStore();
+		const service = new PlasticService(backend, store); // no workspaceRoot
+
+		await service.checkin({ comment: 'test', all: true });
+
+		// isFileStale not called — stale detection skipped
+		expect(isFileStale).not.toHaveBeenCalled();
+		// checkedOut file passes through to cm checkin (retry handles it as fallback)
+		expect(backend.checkin).toHaveBeenCalledWith(
+			['Assets/foo.cs', 'Assets/stale.cs'],
+			'test',
+		);
+	});
+
+	it('checkin throws with clear message when all checkedOut files are stale', async () => {
+		const { isFileStale } = await import('../../../src/core/staleDetection');
+		vi.mocked(isFileStale).mockResolvedValue(true);
+
+		backend = mockBackend([
+			{ path: 'Assets/stale.cs', changeType: 'checkedOut', dataType: 'File' },
+		]) as ReturnType<typeof mockBackend>;
+		store = new InMemoryStagingStore();
+		const service = new PlasticService(backend, store, '/fake/workspace');
+
+		await expect(service.checkin({ comment: 'test', all: true }))
+			.rejects.toThrow('stale checkout(s) were auto-excluded and reverted');
+	});
+
+	it('checkin skips stale-detection on moved files (sourcePath set)', async () => {
+		// Regression: a moved+edited file (compound MV CO) surfaces with
+		// changeType='moved' and a sourcePath. `cm cat <newPath>` is unreliable
+		// for these — must not be SHA-checked.
+		const { isFileStale } = await import('../../../src/core/staleDetection');
+		vi.mocked(isFileStale).mockClear();
+		vi.mocked(isFileStale).mockResolvedValue(false);
+
+		backend = mockBackend([
+			{
+				path: 'Assets/New.cs',
+				sourcePath: 'Assets/Old.cs',
+				changeType: 'moved',
+				dataType: 'File',
+			},
+			{ path: 'Assets/edited.cs', changeType: 'checkedOut', dataType: 'File' },
+		]) as ReturnType<typeof mockBackend>;
+		store = new InMemoryStagingStore();
+		const service = new PlasticService(backend, store, '/fake/workspace');
+
+		await service.checkin({ comment: 'test', all: true });
+
+		// Only the plain checkedOut file is SHA-checked
+		expect(isFileStale).toHaveBeenCalledTimes(1);
+		expect(isFileStale).toHaveBeenCalledWith('Assets/edited.cs', '/fake/workspace', undefined);
+		// Both files still committed
+		expect(backend.checkin).toHaveBeenCalledWith(
+			['Assets/New.cs', 'Assets/edited.cs'],
+			'test',
+		);
+	});
+
+	it('checkin skipStaleFilter=true bypasses the SHA pre-filter entirely', async () => {
+		const { isFileStale } = await import('../../../src/core/staleDetection');
+		vi.mocked(isFileStale).mockClear();
+		vi.mocked(isFileStale).mockResolvedValue(true);
+
+		backend = mockBackend([
+			{ path: 'Assets/edited.cs', changeType: 'checkedOut', dataType: 'File' },
+		]) as ReturnType<typeof mockBackend>;
+		store = new InMemoryStagingStore();
+		const service = new PlasticService(backend, store, '/fake/workspace');
+
+		await service.checkin({ comment: 'test', all: true, skipStaleFilter: true });
+
+		expect(isFileStale).not.toHaveBeenCalled();
+		expect(backend.undoCheckout).not.toHaveBeenCalled();
+		expect(backend.checkin).toHaveBeenCalledWith(['Assets/edited.cs'], 'test');
+	});
+
+	it('checkin retry rethrows when cm error mentions multiple paths and no explicit pattern matches', async () => {
+		// Regression: previously the greedy `'(.+)'.*not changed/i` fallback
+		// would silently exclude the wrong file when cm output contained
+		// multiple quoted paths. The fix drops that fallback — must rethrow.
+		const service = makeService([
+			{ path: 'Assets/foo.cs', changeType: 'changed', dataType: 'File' },
+			{ path: 'Assets/bar.cs', changeType: 'changed', dataType: 'File' },
+		]);
+		(backend.checkin as ReturnType<typeof vi.fn>)
+			.mockRejectedValueOnce(new Error("checkin: 'Assets/foo.cs' modified, 'Assets/bar.cs' something not changed elsewhere"));
+
+		await expect(service.checkin({ comment: 'test', all: true }))
+			.rejects.toThrow(/not changed elsewhere/);
+		// Only one attempt — no greedy retry
+		expect(backend.checkin).toHaveBeenCalledTimes(1);
 	});
 });
 

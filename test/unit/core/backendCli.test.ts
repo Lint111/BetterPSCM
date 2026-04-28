@@ -170,6 +170,25 @@ describe('CliBackend', () => {
 			expect(result.changes[0].changeType).toBe('locallyDeleted');
 			expect(result.changes[0].path).toBe('Assets/Default Chain/File 1.meta');
 		});
+
+		it('handles compound MV CO (moved + edited) by preserving move semantics and capturing sourcePath', async () => {
+			mockGetCmWorkspaceRoot.mockReturnValue('C:\\GitHub\\Divine Ambition\\DAPrototype');
+			mockExecCm.mockResolvedValue({
+				stdout: [
+					// "MV CO <oldAbsPath> <newAbsPath> <isDir> <merge>"
+					'MV CO C:\\GitHub\\Divine Ambition\\DAPrototype\\Assets\\Old.cs C:\\GitHub\\Divine Ambition\\DAPrototype\\Assets\\New.cs False NO_MERGES',
+				].join('\n'),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const result = await backend.getStatus(true);
+			expect(result.changes).toHaveLength(1);
+			// Move semantics preserved — must NOT collapse to checkedOut
+			expect(result.changes[0].changeType).toBe('moved');
+			expect(result.changes[0].path).toBe('Assets/New.cs');
+			expect(result.changes[0].sourcePath).toBe('Assets/Old.cs');
+		});
 	});
 
 	describe('getCurrentBranch', () => {

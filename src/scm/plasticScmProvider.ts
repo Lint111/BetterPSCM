@@ -85,7 +85,7 @@ export class PlasticScmProvider implements vscode.Disposable {
 		this.disposables.add(
 			this.stagingStore.onDidChange(() => this.updateResourceGroups()),
 		);
-		this.service = new PlasticService(getBackend(), this.stagingStore);
+		this.service = new PlasticService(getBackend(), this.stagingStore, workspaceRoot.fsPath, ctx);
 
 		// Register content provider for plastic: URIs
 		this.contentProvider = new PlasticContentProvider();

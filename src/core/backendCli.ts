@@ -167,7 +167,10 @@ export class CliBackend implements PlasticBackend {
 		const result = await this._execCm(args);
 
 		if (result.exitCode !== 0) {
-			throw new Error(`cm checkin failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
+			// Include both stderr and stdout so the retry regex in _checkinWithRetry
+			// can match "not changed" errors regardless of which stream cm uses.
+			const detail = [result.stderr, result.stdout].filter(Boolean).join('\n');
+			throw new Error(`cm checkin failed (exit ${result.exitCode}): ${detail}`);
 		}
 
 		const csMatch = result.stdout.match(/cs:(\d+)/);
@@ -1126,13 +1129,18 @@ function parseStatusLine(line: string, scopedRoot?: string): NormalizedChange | 
 
 	let rest = line.substring(3);
 
-	// cm status can emit compound type codes (e.g. "AD LD <path>").
-	// If the remainder starts with another known type code, consume it
-	// and use the later (more specific) type as the effective change type.
+	// cm status can emit compound type codes (e.g. "AD LD <path>" for added
+	// then locally deleted, or "MV CO <oldPath> <newPath>" for moved + edited).
+	// If the remainder starts with another known type code, consume it.
+	// For non-move first codes the second code is more specific — use it.
+	// For "MV X" the move semantics matter more downstream (dual-path parsing,
+	// sourcePath capture, stale-detection bypass), so keep effectiveType='moved'.
 	let effectiveType = changeType;
 	const secondCode = rest.substring(0, 2).trim();
 	if (secondCode.length === 2 && CM_CHANGE_TYPE_MAP[secondCode] && rest.charAt(2) === ' ') {
-		effectiveType = CM_CHANGE_TYPE_MAP[secondCode];
+		if (changeType !== 'moved') {
+			effectiveType = CM_CHANGE_TYPE_MAP[secondCode];
+		}
 		rest = rest.substring(3);
 	}
 	const lastSpace = rest.lastIndexOf(' ');

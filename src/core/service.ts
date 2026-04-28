@@ -1,8 +1,26 @@
 import type { PlasticBackend } from './backend';
+import type { PlasticContext } from './context';
 import type { StagingStore } from './stagingStore';
 import type { StatusResult, CheckinResult } from './types';
 import { expandMetaCompanions, isCommittableChange } from './safety';
+import { isFileStale, STALE_DETECTION_BATCH_SIZE } from './staleDetection';
 import { normalizePath } from '../util/path';
+import { log } from '../util/logger';
+
+/**
+ * cm checkin error patterns that explicitly identify a single rejected file.
+ * Each regex must capture exactly one quoted path in group 1. Order matters —
+ * more specific patterns first. Do NOT add greedy fallbacks like
+ * `/'([^']+)'.*not changed/i`: they over-match on multi-path error output and
+ * cause silent exclusion of files with real changes (DA prototype friction
+ * 2026-04-28).
+ */
+const CM_CHECKIN_REJECTION_PATTERNS: readonly RegExp[] = [
+	/The item '([^']+)' is not changed/i,
+	/item '([^']+)' (?:has no changes|is unchanged|was not modified)/i,
+	/cannot checkin '([^']+)'/i,
+	/not changed in current workspace.*?'([^']+)'/i,
+];
 
 /** Options for staging and add-to-source-control operations. */
 export interface StageOptions {
@@ -19,6 +37,8 @@ export class PlasticService {
 	constructor(
 		private readonly backend: PlasticBackend,
 		private readonly store: StagingStore,
+		private readonly workspaceRoot?: string,
+		private readonly ctx?: PlasticContext,
 	) {}
 
 	// ── Status ──────────────────────────────────────────────────────
@@ -88,17 +108,24 @@ export class PlasticService {
 		all?: boolean;
 		excludePaths?: string[];
 		autoAddPrivate?: boolean;
+		/** Skip the SHA-based stale-checkout pre-filter. Useful when the caller
+		 *  has explicitly chosen a path set and does not want it pruned. */
+		skipStaleFilter?: boolean;
 	}): Promise<CheckinResult & { autoExcluded: string[]; autoAdded: string[]; autoRemoved: string[] }> {
-		const { comment, all, excludePaths, autoAddPrivate = true } = options;
+		const { comment, all, excludePaths, autoAddPrivate = true, skipStaleFilter = false } = options;
 
 		const status = await this.backend.getStatus(true);
 		const changeMap = new Map(status.changes.map(c => [c.path, c.changeType]));
+		const movedPaths = new Set(status.changes.filter(c => c.sourcePath).map(c => c.path));
 
 		let paths = this._resolvePaths(status, { all, excludePaths });
 		const autoAdded = autoAddPrivate ? await this._autoAddPrivate(paths, changeMap) : [];
 		const autoRemoved = await this._autoRemoveDeleted(paths, changeMap);
 		const { filtered, autoExcluded } = this._filterCommittable(paths, changeMap, autoAdded);
-		const result = await this._checkinWithRetry(filtered, comment, autoExcluded);
+		const committable = skipStaleFilter
+			? filtered
+			: await this._excludeStaleCheckouts(filtered, changeMap, movedPaths, autoExcluded);
+		const result = await this._checkinWithRetry(committable, comment, autoExcluded);
 
 		this.store.clear();
 		return { ...result, autoExcluded, autoAdded, autoRemoved };
@@ -202,6 +229,76 @@ export class PlasticService {
 		return { filtered, autoExcluded };
 	}
 
+	/**
+	 * Proactively detect and exclude stale checkedOut files via SHA-256 hash
+	 * comparison against the base revision. Without this, cm checkin rejects
+	 * these files with "not changed in current workspace", which previously
+	 * relied on the retry loop — fragile when cm splits output across streams.
+	 *
+	 * Stale files are also undo-checked-out to clean up the workspace.
+	 * Skipped (no-op) when workspaceRoot is not available.
+	 */
+	private async _excludeStaleCheckouts(
+		paths: string[],
+		changeMap: Map<string, string>,
+		movedPaths: Set<string>,
+		autoExcluded: string[],
+	): Promise<string[]> {
+		if (!this.workspaceRoot) return paths;
+
+		// Skip files cm tracks as moved: `cm cat <newPath>` resolves through
+		// the pending move and returns source-base content, which makes the
+		// SHA comparison meaningless for moved+edited files. Let cm checkin
+		// decide their fate. Same applies to compound codes that surface a
+		// sourcePath (parseStatusLine preserves 'moved' as the effective
+		// type for any "MV X" compound).
+		const checkedOutPaths = paths.filter(p => {
+			const ct = changeMap.get(p) || changeMap.get(normalizePath(p));
+			if (ct !== 'checkedOut') return false;
+			return !movedPaths.has(p) && !movedPaths.has(normalizePath(p));
+		});
+
+		if (checkedOutPaths.length === 0) return paths;
+
+		const stalePaths: string[] = [];
+		for (let i = 0; i < checkedOutPaths.length; i += STALE_DETECTION_BATCH_SIZE) {
+			const batch = checkedOutPaths.slice(i, i + STALE_DETECTION_BATCH_SIZE);
+			const results = await Promise.all(
+				batch.map(async (filePath) => ({
+					filePath,
+					stale: await isFileStale(filePath, this.workspaceRoot!, this.ctx),
+				})),
+			);
+			for (const { filePath, stale } of results) {
+				if (stale) stalePaths.push(filePath);
+			}
+		}
+
+		if (stalePaths.length === 0) return paths;
+
+		log(`[checkin] excluding ${stalePaths.length} stale checkout(s): ${stalePaths.slice(0, 5).join(', ')}`);
+		autoExcluded.push(...stalePaths);
+
+		// Undo checkout on stale files to clean up the workspace
+		try {
+			await this.backend.undoCheckout(stalePaths);
+		} catch {
+			// Non-critical — the files are excluded from checkin regardless
+		}
+
+		const staleSet = new Set(stalePaths);
+		const remaining = paths.filter(p => !staleSet.has(p));
+
+		if (remaining.length === 0) {
+			throw new Error(
+				'No files with real changes to check in. ' +
+				`${stalePaths.length} stale checkout(s) were auto-excluded and reverted.`,
+			);
+		}
+
+		return remaining;
+	}
+
 	private async _checkinWithRetry(
 		paths: string[],
 		comment: string,
@@ -214,12 +311,11 @@ export class PlasticService {
 				return await this.backend.checkin(remaining, comment);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
-				// Match various cm rejection patterns for unchanged/stale files
-				const match = msg.match(/The item '([^']+)' is not changed/i)
-					|| msg.match(/item '([^']+)' (?:has no changes|is unchanged|was not modified)/i)
-					|| msg.match(/cannot checkin '([^']+)'/i)
-					|| msg.match(/not changed in current workspace.*?'([^']+)'/i)
-					|| msg.match(/'([^']+)'.*not changed/i);
+				let match: RegExpMatchArray | null = null;
+				for (const pattern of CM_CHECKIN_REJECTION_PATTERNS) {
+					match = msg.match(pattern);
+					if (match) break;
+				}
 				if (match && attempt < MAX_RETRIES) {
 					const rejected = normalizePath(match[1]);
 					const filtered = remaining.filter(p => {

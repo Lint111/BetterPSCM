@@ -87,7 +87,7 @@ let service: PlasticService;
 
 function getService(): PlasticService {
 	if (!service) {
-		service = new PlasticService(backend(), store);
+		service = new PlasticService(backend(), store, mcpWorkspaceRoot(), mcpContext);
 	}
 	return service;
 }
@@ -309,24 +309,26 @@ server.registerTool(
 SMART HANDLING:
 - auto_add_private=true (default): Automatically runs 'cm add' on any PR (private/untracked) files in the staged set before committing. This eliminates the common friction where new files can't be checked in because they were never added to source control.
 - Auto-removes locally-deleted (LD) files via 'cm remove' so deletions commit cleanly.
-- Auto-filters stale CO (checked-out but unchanged) files.
+- Auto-filters stale CO (checked-out but unchanged) files. Set skip_stale_filter=true to bypass this when you have explicitly staged a path set.
 - Use exclude_paths to skip specific files.`,
 		inputSchema: z.object({
 			comment: z.string().describe('Checkin comment'),
 			all: z.boolean().optional().describe('Check in all changes, ignoring staging (default: false)'),
 			exclude_paths: z.array(z.string()).optional().describe('File paths to exclude from this checkin'),
 			auto_add_private: z.boolean().optional().describe('Automatically add private (PR) files to source control before checking in. Essential for new files. (default: true)'),
+			skip_stale_filter: z.boolean().optional().describe('Skip the SHA-based stale-checkout pre-filter. Use when an explicit path set should not be pruned. (default: false)'),
 		}),
 	},
-	async ({ comment, all, exclude_paths, auto_add_private }) => {
+	async ({ comment, all, exclude_paths, auto_add_private, skip_stale_filter }) => {
 		return withMcpLock(async () => {
 			try {
-				audit('bpscm_checkin', 'invoked', { all, excludeCount: exclude_paths?.length ?? 0, auto_add_private });
+				audit('bpscm_checkin', 'invoked', { all, excludeCount: exclude_paths?.length ?? 0, auto_add_private, skip_stale_filter });
 				const result = await getService().checkin({
 					comment,
 					all,
 					excludePaths: exclude_paths,
 					autoAddPrivate: auto_add_private,
+					skipStaleFilter: skip_stale_filter,
 				});
 
 				audit('bpscm_checkin', 'completed', {
