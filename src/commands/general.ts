@@ -19,10 +19,19 @@ export function registerGeneralCommands(
 	);
 
 	context.subscriptions.push(
-		vscode.commands.registerCommand(COMMANDS.openFile, (...args: unknown[]) => {
+		vscode.commands.registerCommand(COMMANDS.openFile, async (...args: unknown[]) => {
 			const uri = resolveFileUri(args);
-			if (uri) {
-				vscode.window.showTextDocument(uri);
+			if (!uri) {
+				logError('openFile: could not resolve a file URI from arguments', args);
+				return;
+			}
+			try {
+				const doc = await vscode.workspace.openTextDocument(uri);
+				await vscode.window.showTextDocument(doc, { preview: false });
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				logError(`openFile failed for ${uri.toString()} — ${msg}`, err);
+				vscode.window.showErrorMessage(`Failed to open ${uri.fsPath}: ${msg}`);
 			}
 		}),
 	);
