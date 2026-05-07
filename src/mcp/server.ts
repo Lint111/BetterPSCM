@@ -32,6 +32,7 @@ import { getClient, setOrgNameHints, setResolvedOrgName } from '../api/client';
 import { createHybridBackend } from '../core/backendHybrid';
 import { RestBackend } from '../core/backendRest';
 import { buildReviewAudit } from './reviewAudit.js';
+import { getReviewSummary, getReviewChains } from './reviewChain.js';
 import { normalizePath } from '../util/path';
 
 // ── Standalone logger (stderr, no vscode) ────────────────────────────
@@ -594,7 +595,9 @@ server.registerTool(
 		title: 'Get Code Review Audit',
 		description: `Get a code review's full audit log: review metadata plus all comments with resolved file paths and line numbers, grouped by file.
 
-Provide either reviewId (direct lookup) or branch (finds first review targeting that branch). Requires hybrid backend (auto-detected from Plastic desktop client SSO token).`,
+Provide either reviewId (direct lookup) or branch (finds first review targeting that branch). Requires hybrid backend (auto-detected from Plastic desktop client SSO token).
+
+NOTE: This tool dumps the full text of every comment and can swamp small context budgets. For token-efficient access prefer bpscm_get_review_summary (compact handles + previews) followed by bpscm_get_review_chain to pull only the chains you care about.`,
 		inputSchema: z.object({
 			reviewId: z.number().optional().describe('Review ID for direct lookup'),
 			branch: z.string().optional().describe('Branch name — finds the first review targeting this branch'),
@@ -603,6 +606,77 @@ Provide either reviewId (direct lookup) or branch (finds first review targeting 
 	async ({ reviewId, branch }) => {
 		try {
 			const result = await buildReviewAudit({ reviewId, branch });
+			return jsonResult(result);
+		} catch (err) {
+			if (err instanceof Error && err.name === 'NotSupportedError') {
+				return errorResult('Review comments require REST API. Sign in to the Plastic desktop client so the SSO token can be auto-detected.');
+			}
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// 15a. bpscm_get_review_summary — Compact review summary with chain handles
+server.registerTool(
+	'bpscm_get_review_summary',
+	{
+		title: 'Get Code Review Summary',
+		description: `Compact, token-efficient view of a code review.
+
+Returns review metadata plus one short summary per comment chain:
+  - handle: opaque id used to pull the full chain via bpscm_get_review_chain
+  - anchor: { filePath, line } for anchored chains (omitted for general chains)
+  - type: Plastic comment type (Comment / Question / Change / …)
+  - preview: ~120-char snippet of the root comment
+
+A "chain" is a reply tree (root + descendants linked by parentCommentId).
+Use this to discover what's in a review without loading every comment, then
+call bpscm_get_review_chain with the handles you actually need.
+
+Provide either reviewId or branch.`,
+		inputSchema: z.object({
+			reviewId: z.number().optional().describe('Review ID for direct lookup'),
+			branch: z.string().optional().describe('Branch name — finds the first review targeting this branch'),
+		}),
+	},
+	async ({ reviewId, branch }) => {
+		try {
+			const result = await getReviewSummary({ reviewId, branch });
+			return jsonResult(result);
+		} catch (err) {
+			if (err instanceof Error && err.name === 'NotSupportedError') {
+				return errorResult('Review comments require REST API. Sign in to the Plastic desktop client so the SSO token can be auto-detected.');
+			}
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// 15b. bpscm_get_review_chain — Pull full text of specific chains by handle
+server.registerTool(
+	'bpscm_get_review_chain',
+	{
+		title: 'Get Code Review Chain',
+		description: `Fetch the full comment text for one or more chains in a code review.
+
+Get handles from bpscm_get_review_summary first, then pass them here as an
+array. Each returned chain contains the root comment plus all descendant
+replies in pre-order (root → reply → reply-of-reply, …) so the conversation
+reads top-to-bottom.
+
+Handles that don't match any chain in the current review are returned in
+missingHandles instead of erroring.
+
+Provide either reviewId or branch.`,
+		inputSchema: z.object({
+			reviewId: z.number().optional().describe('Review ID for direct lookup'),
+			branch: z.string().optional().describe('Branch name — finds the first review targeting this branch'),
+			handles: z.array(z.string()).describe('Chain handles obtained from bpscm_get_review_summary'),
+		}),
+	},
+	async ({ reviewId, branch, handles }) => {
+		try {
+			const result = await getReviewChains({ reviewId, branch, handles });
 			return jsonResult(result);
 		} catch (err) {
 			if (err instanceof Error && err.name === 'NotSupportedError') {
