@@ -296,6 +296,11 @@ function execCmRaw(
 				exitCode: (err as any)?.code ?? 0,
 			});
 		});
+		// Close stdin immediately. execFile defaults to a piped stdin that no
+		// one writes to; cm commands like `switch` and `update` will block
+		// indefinitely if they try to read a confirmation prompt from it.
+		// Sending EOF makes cm fall through to its non-interactive path.
+		child.stdin?.end();
 		_activeChildren.add(child);
 	});
 }

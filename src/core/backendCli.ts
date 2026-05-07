@@ -358,11 +358,15 @@ export class CliBackend implements PlasticBackend {
 	}
 
 	async switchBranch(branchName: string): Promise<void> {
+		const startedAt = Date.now();
+		log(`[switchBranch] starting cm switch br:${branchName}`);
 		const result = await this._execCm(['switch', `br:${branchName}`]);
+		const elapsed = Date.now() - startedAt;
 		if (result.exitCode !== 0) {
+			log(`[switchBranch] cm switch failed after ${elapsed}ms (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 			throw new Error(`cm switch failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 		}
-		log(`Switched to branch "${branchName}"`);
+		log(`[switchBranch] switched to "${branchName}" in ${elapsed}ms`);
 	}
 
 	async listChangesets(branchName?: string, limit?: number): Promise<ChangesetInfo[]> {
