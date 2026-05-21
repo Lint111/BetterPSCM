@@ -31,15 +31,30 @@ const mcpServerConfig = {
 	// No shebang banner — VS Code MCP definition provider already specifies `node` as command
 };
 
+/**
+ * Standalone cmGuard bundle for the Bash PreToolUse hook
+ * (`scripts/cmGuardHook.js`). The hook runs in a fresh Node process outside
+ * the extension, so it needs a self-contained CJS file to require — there is
+ * no TypeScript toolchain available at install time on end-user machines.
+ */
+const cmGuardConfig = {
+	...sharedConfig,
+	entryPoints: ['src/core/cmGuard.ts'],
+	outfile: 'dist/cmGuard.js',
+};
+
 if (isWatch) {
 	const ctx = await esbuild.context(extensionConfig);
 	await ctx.watch();
 	const mcpCtx = await esbuild.context(mcpServerConfig);
 	await mcpCtx.watch();
+	const guardCtx = await esbuild.context(cmGuardConfig);
+	await guardCtx.watch();
 	console.log('Watching for changes...');
 } else {
 	await Promise.all([
 		esbuild.build(extensionConfig),
 		esbuild.build(mcpServerConfig),
+		esbuild.build(cmGuardConfig),
 	]);
 }

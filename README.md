@@ -45,6 +45,7 @@ Feature-complete Plastic SCM integration for VS Code — staging, diffs, branche
 - **3 resources** — Live workspace status, branch, and staged files
 - **2 prompts** — Commit message generation and code review summaries
 - **Standalone mode** — Run `node dist/mcp-server.js --workspace /path` without VS Code
+- **Headless safety guard** — `cm` invocations from the MCP server are filtered through a centralised guard that injects machine-readable flags and rejects GUI-spawning patterns before they reach `spawn`. A companion Claude Code PreToolUse hook applies the same rules to Bash tool calls so direct shell-outs to `cm` / `cm.exe` can't stall the session either. See [Headless safety hook](#headless-safety-hook) for installation.
 
 ## Requirements
 
@@ -96,6 +97,41 @@ The backend is selected automatically at startup.
 - **`PlasticContext`** — every workspace operation runs scoped to an explicit context (`{ workspaceRoot, cmPath }`) instead of mutable module-level state, so the extension and the standalone MCP server can co-exist in one Node process and integration tests can drive isolated `CliBackend` instances.
 - **Shared destructive-ops layer** — both the UI's "Clean Stale Changes" button and the MCP `bpscm_clean_stale` / `bpscm_undo_checkout` tools route through `executeDestructiveRevert`, which writes a backup to `$PLASTIC_BACKUP_DIR` (or `~/.plastic-scm-backups/`), enforces the bulk-operation threshold, classifies Unity-critical files, and emits structured audit log entries. Backups can be restored via `bpscm_restore_backup` from the MCP side.
 - **Webview panels** extend a small `BetterPanel` base class for lifecycle (CSP, dispose, message routing); the panel-specific HTML, CSS, and client JS live in sibling files under `src/views/panels/<name>/`.
+
+## Headless safety hook
+
+Plastic's `cm` CLI has a handful of footgun patterns that silently open a GUI window or stall waiting for interactive input — most notoriously `cm diff <path>` (working-copy form), `cm gui`, and `cm merge` when invoked without `--machinereadable`. When a Claude Code agent shells out to one of these without realising, the session hangs until the user manually closes the GUI.
+
+BetterPSCM ships a two-layer guard against this:
+
+- **Layer A — in-wrapper.** Inside the MCP server and the extension, every `cm` call routes through `guardCmArgs` (`src/core/cmGuard.ts`) before spawn. The guard runs in strict mode: known footgun patterns are rejected with a `CmGuardRejection`, and known-required flags (e.g. `--machinereadable` on merges, `--nototal` on finds) are auto-injected. No agent action needed — the safety net is always on.
+- **Layer B — Claude Code PreToolUse hook.** A standalone Node script (`scripts/cmGuardHook.js`) registers as a Bash tool hook in `~/.claude/settings.json`. When an agent issues a Bash command containing a `cm` / `cm.exe` invocation, the hook parses the command, runs the args through the same rules table (in permissive mode), and blocks the call with a clear suggestion when the invocation would stall. The agent sees the rewritten safe form in the rejection reason and can re-issue.
+
+### Install
+
+```bash
+npm run build:ext   # required first — produces dist/cmGuard.js that the hook loads
+node scripts/install-hook.js                       # per-user install (~/.claude/settings.json)
+node scripts/install-hook.js --project /path/to/repo   # per-workspace install
+```
+
+The installer is idempotent — running it twice does not duplicate entries. Existing hooks unrelated to BetterPSCM are preserved.
+
+### Uninstall
+
+```bash
+node scripts/install-hook.js --uninstall                       # remove from per-user settings
+node scripts/install-hook.js --uninstall --project /path       # remove from per-project settings
+```
+
+### Opt out of the in-wrapper guard for a specific call
+
+If you genuinely need to run `cm` with a raw argv (e.g. driving a tool the guard doesn't know about), pass `{ skipGuard: true }` to `execCm` / `execCmWithContext`. The escape hatch is per-call — no global toggle.
+
+### What the guard does NOT catch
+
+- `cm` invocations issued from a real terminal (not via Claude Code's Bash tool). Hook fires only on agent-driven shell-outs.
+- Subcommands the rules table doesn't know about — those pass through unchanged in permissive mode (and unchanged in strict mode too, since "unknown verb" is not a known footgun). Add a rule to `src/core/cmGuard.ts` when a new footgun is identified.
 
 ## Testing
 

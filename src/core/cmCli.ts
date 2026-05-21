@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { log, logError } from '../util/logger';
 import type { PlasticContext } from './context';
+import { guardCmArgs, CmGuardRejection } from './cmGuard';
 
 const CM_PATH_WIN = 'C:\\Program Files\\PlasticSCM5\\client\\cm.exe';
 const CM_PATH_UNIX = 'cm';
@@ -120,18 +121,33 @@ export function getCmWorkspaceRoot(): string | undefined {
 }
 
 /**
+ * Options for `execCm` / `execCmWithContext` / `execCmToFile*`. Currently the
+ * only knob is `skipGuard`, an escape hatch for callers that intentionally
+ * want to bypass the headless-safety guard. Default is to run the guard in
+ * strict mode — see `src/core/cmGuard.ts`.
+ */
+export interface ExecCmOptions {
+	skipGuard?: boolean;
+}
+
+/**
  * Execute a cm CLI command and return parsed output.
  * Use maxBuffer for commands that may return large output (e.g. cm cat on big files).
  *
  * Reads cm binary path and cwd from module-level globals (`cmPath`,
  * `workspaceRoot`). For call sites that have migrated to PlasticContext,
  * prefer `execCmWithContext` which bypasses module state entirely.
+ *
+ * Args are passed through the headless guard (`guardCmArgs`) in strict mode
+ * before spawn. Pass `options.skipGuard = true` to bypass — only use this
+ * if you genuinely need the raw form and accept the GUI-stall risk.
  */
-export async function execCm(args: string[], maxBuffer?: number): Promise<CmResult> {
+export async function execCm(args: string[], maxBuffer?: number, options?: ExecCmOptions): Promise<CmResult> {
 	if (!cmPath) {
 		throw new Error('cm CLI not available');
 	}
-	return execCmRaw(cmPath, args.map(toCmArg), maxBuffer);
+	const finalArgs = applyGuard(args, options);
+	return execCmRaw(cmPath, finalArgs.map(toCmArg), maxBuffer);
 }
 
 /**
@@ -144,8 +160,35 @@ export async function execCmWithContext(
 	ctx: PlasticContext,
 	args: string[],
 	maxBuffer?: number,
+	options?: ExecCmOptions,
 ): Promise<CmResult> {
-	return execCmRaw(ctx.cmPath, args.map(toCmArg), maxBuffer, ctx.workspaceRoot);
+	const finalArgs = applyGuard(args, options);
+	return execCmRaw(ctx.cmPath, finalArgs.map(toCmArg), maxBuffer, ctx.workspaceRoot);
+}
+
+/**
+ * Run the headless-safety guard on `args` and return the final argv to spawn.
+ * Throws `CmGuardRejection` when the guard refuses the call entirely. Logs a
+ * one-line audit entry on rewrite so we can spot unexpected injections.
+ *
+ * Centralised here so both the buffered and streaming exec paths share one
+ * enforcement point — if future call sites are added they automatically get
+ * the same protection.
+ */
+function applyGuard(args: string[], options: ExecCmOptions | undefined): string[] {
+	if (options?.skipGuard) {
+		return args;
+	}
+	const decision = guardCmArgs(args, 'strict');
+	if (decision.action === 'reject') {
+		throw new CmGuardRejection(decision);
+	}
+	if (decision.action === 'rewrite') {
+		const added = decision.addedFlags?.length ? ` added=${decision.addedFlags.join(',')}` : '';
+		const stripped = decision.strippedFlags?.length ? ` stripped=${decision.strippedFlags.join(',')}` : '';
+		log(`[cmGuard]${added}${stripped} reason="${decision.reason ?? ''}"`);
+	}
+	return decision.args;
 }
 
 /**
@@ -180,12 +223,16 @@ export interface CmResult {
  *
  * Reads cm binary path and cwd from module-level globals. For call sites
  * that have migrated to PlasticContext, prefer `execCmToFileWithContext`.
+ *
+ * Args run through the headless guard in strict mode before spawn; see
+ * `execCm` for the `skipGuard` opt-out.
  */
-export async function execCmToFile(args: string[]): Promise<string | undefined> {
+export async function execCmToFile(args: string[], options?: ExecCmOptions): Promise<string | undefined> {
 	if (!cmPath) {
 		throw new Error('cm CLI not available');
 	}
-	return execCmToFileRaw(cmPath, args, workspaceRoot);
+	const finalArgs = applyGuard(args, options);
+	return execCmToFileRaw(cmPath, finalArgs, workspaceRoot);
 }
 
 /**
@@ -195,8 +242,10 @@ export async function execCmToFile(args: string[]): Promise<string | undefined> 
 export async function execCmToFileWithContext(
 	ctx: PlasticContext,
 	args: string[],
+	options?: ExecCmOptions,
 ): Promise<string | undefined> {
-	return execCmToFileRaw(ctx.cmPath, args, ctx.workspaceRoot);
+	const finalArgs = applyGuard(args, options);
+	return execCmToFileRaw(ctx.cmPath, finalArgs, ctx.workspaceRoot);
 }
 
 /**
@@ -242,15 +291,20 @@ function execCmToFileRaw(
 
 /**
  * Environment variables that force cm CLI into headless mode.
- * Without these, commands like `cm diff`, `cm undocheckout`, etc. can
- * launch Plastic SCM's GUI revision viewer / merge tool, which blocks
- * the process indefinitely until the window is manually closed.
+ *
+ * Note (2026-05-21): The mergetool spawn during `cm merge` is NOT actually
+ * suppressed by these env vars or by `--nointeractiveresolution`. Plastic
+ * launches the externally-registered mergetool (defined in
+ * `~/AppData/Local/plastic4/client.conf`) as a child process whenever it
+ * encounters an unresolvable conflict, and we have no portable way to
+ * disable that from outside the install config. The safe path is to AVOID
+ * the conflict-resolution code path entirely — see executeMerge's
+ * preview-first guard. These env vars are kept as defense-in-depth for the
+ * `cm diff` GUI path (which they may help with).
  */
 const CM_HEADLESS_ENV: Record<string, string> = {
-	// Suppress the external merge/diff tool launcher
 	PLASTICSCM_MERGETOOL: 'none',
 	PLASTICSCM_DIFFTOOL: 'none',
-	// Disable GUI prompts in general
 	PLASTIC_NO_GUI: '1',
 };
 
