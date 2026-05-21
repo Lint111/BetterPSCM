@@ -28,7 +28,9 @@ Feature-complete Plastic SCM integration for VS Code — staging, diffs, branche
 - **Tree view** — Filterable list (all, assigned to me, pending)
 
 ### Merges & Labels
-- **Merge branches** — Conflict preview before merging, with optional comment
+- **Merge branches** — Headless-safe merge with structured conflict reporting. Pick a strategy (`threeWayAuto` / `keepSource` / `keepDestination` / `manual`); the wrapper runs preview-first and refuses to execute when a conflict would force Plastic's mergetool to spawn. Auto-resolved conflicts surface separately from unresolved ones so destination-bias drops are never silent.
+- **Conflict surface** — `bpscm_list_pending_merges`, `bpscm_get_merge_contributors`, and `bpscm_abort_merge` audit and revert the most recent merge from a persisted `.plastic/bpscm/last-merge.json` record. Abort uses a non-destructive subtractive-merge changeset.
+- **protectedPaths guard** — pass glob patterns to `bpscm_merge` and the wrapper will warn (or abort, per policy) when the merge would delete a matching path.
 - **Labels** — Create and manage labels on changesets
 
 ### Lock Management
@@ -41,11 +43,11 @@ Feature-complete Plastic SCM integration for VS Code — staging, diffs, branche
 - **SSO auto-login** — Picks up Unity SSO tokens from the Plastic desktop client
 
 ### AI Agent Support (MCP)
-- **23 MCP tools** — Status, stage, checkin, diff, branches, merge, reviews, review audit, conflict surface (list/contributors/abort), workcopy diff, and more
-- **3 resources** — Live workspace status, branch, and staged files
-- **2 prompts** — Commit message generation and code review summaries
-- **Standalone mode** — Run `node dist/mcp-server.js --workspace /path` without VS Code
-- **Headless safety guard** — `cm` invocations from the MCP server are filtered through a centralised guard that injects machine-readable flags and rejects GUI-spawning patterns before they reach `spawn`. A companion Claude Code PreToolUse hook applies the same rules to Bash tool calls so direct shell-outs to `cm` / `cm.exe` can't stall the session either. See [Headless safety hook](#headless-safety-hook) for installation.
+- **23 MCP tools** — Status (with optional merge-touched augmentation), stage, checkin, diff, branches (with filters), merge (with strategy + protectedPaths), conflict surface (list pending merges / get contributors / abort merge), workcopy diff, file history, blame, code reviews, review audit, changeset range query, and more.
+- **3 resources** — Live workspace status, branch, and staged files.
+- **2 prompts** — Commit message generation and code review summaries.
+- **Standalone mode** — Run `node dist/mcp-server.js --workspace /path` without VS Code.
+- **Headless safety guard** — Every `cm` invocation from the MCP server routes through a centralised guard that injects machine-readable flags, rewrites bare `cm diff <path>` to text-mode, and rejects GUI-spawning subcommands (`gui`, `wkgui`, `showmergetool`) outright. A companion Claude Code PreToolUse hook applies the same rules to Bash tool calls so direct agent shellouts to `cm` / `cm.exe` can't stall the session either. See [Headless safety hook](#headless-safety-hook) below for the install command.
 
 ## Requirements
 

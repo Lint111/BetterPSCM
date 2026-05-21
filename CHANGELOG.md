@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.5.0] - 2026-05-21
+
+Major headless-safety + merge-subsystem release. Addresses every blocker, major, and quality-of-life item from the 2026-05-21 friction dispatch list (F1–F13). The merge code path is rewritten from substring-grep heuristics to a structured machine-readable parser; a two-layer guard prevents `cm` GUI footguns from ever reaching the shell; and a new conflict-surface adds tools for auditing and reverting in-flight merges. See `docs/plans/2026-05-21-mcp-merge-fixes.md` for the full dispatch list and design.
+
+### Added
+
+- **Two-layer headless safety guard** (`src/core/cmGuard.ts`) — every `cm` invocation routes through a centralised rules table that auto-injects `--machinereadable`/`--fieldseparator`/`--endlineseparator` on merge/status/find, rewrites bare `cm diff <path>` to text-mode, and rejects `cm gui` / `wkgui` / `branchexplorer` / `showmergetool` outright. Throws `CmGuardRejection` on reject; logs every rewrite. Per-call `skipGuard` opt-out.
+- **PreToolUse Bash hook** (`scripts/cmGuardHook.js`) — Claude Code hook that loads the same rules table from `dist/cmGuard.js` and intercepts agent shellouts to `cm` / `cm.exe` outside the MCP server. Shell-aware parser handles env prefixes, pipes, `&&`/`||`, quoted strings. Idempotent installer (`scripts/install-hook.js`) with `--project` opt-in scope and `--uninstall` mode.
+- **`bpscm_workcopy_diff` MCP tool** — headless working-copy-vs-base unified diff. Fetches the base via `cm cat`, reads the workcopy from disk, runs both through the `diff` npm package's `createTwoFilesPatch`. NUL-byte heuristic flags binaries with `isBinary: true`; identical files short-circuit with `unchanged: true`. The headless-safe replacement for direct `cm diff <path>` calls.
+- **`bpscm_list_pending_merges` / `bpscm_get_merge_contributors` / `bpscm_abort_merge`** — full conflict surface (F9). Every `executeMerge` writes a versioned record to `.plastic/bpscm/last-merge.json`; the three new tools read it, locate a specific conflict's contributors (`{ srcRevSpec, dstRevSpec, baseRevSpec, resolution, pending }`), and revert a merge via a non-destructive subtractive-merge changeset.
+- **`bpscm_changesets_on_branch` MCP tool** (F12) — range query on `cm find changeset where branch='<b>' and changesetid >= <since> and changesetid <= <until> order by changesetid desc`. Designed for merge-review audits: "what landed between cs:N and HEAD?".
+- **`bpscm_branches` filters** (F8) — `currentOnly`, `pattern`, `owner`, `since` params. `owner`/`since` fold into a `cm find branch where ...` clause (single-quote escaped); `pattern` is applied client-side (case-insensitive substring); `currentOnly` short-circuits via `getCurrentBranch`.
+- **`bpscm_status` `includeRecentMerge` param** (F6) — when true, augments `cm status` output with files the most recent merge touched but cm omits. Synthetic entries carry `mergeOrigin: 'mergedClean' | 'mergedAutoResolved'` so callers can distinguish them.
+- **`bpscm_merge` `mergeStrategy` param** (C2) — `'threeWayAuto' | 'keepSource' | 'keepDestination' | 'manual'`. `threeWayAuto` (default) and `manual` run preview-first and refuse to execute when a conflict would force Plastic to spawn the mergetool. `keepSource`/`keepDestination` map to `--keepsource`/`--keepdestination` and execute unconditionally.
+- **`bpscm_merge` `protectedPaths` + `protectedPathsAction` params** (F13) — glob-matched deletion guard. Pre-execute preview pulls every deletion (sourceOnlyChanges + DEL dirOps), matches against caller-supplied globs, and either attaches `protectedPathsViolations` to the response (`warn`, default) or refuses execution and returns `{ aborted: true, abortReason }` with `changesetId: 0` (`abort`).
+- **`bpscm_merge` `unityReimportWarning`** (F7) — response field attached when the merge touched Unity-reimport-triggering extensions (`.cs`, `.shader`, `.compute`, `.mat`, `.asset` + the Unity-critical set) OR more than the bulk threshold of files. Same wording as `bpscm_clean_stale`.
+- **`NormalizedChange.fromMerge` + `mergeContext`** (F3) — promoted from the previously-mis-parsed status suffix into structured fields. `fromMerge: true` + `mergeContext: 'Merge from 122'` replaces the broken `"path False Merge"` concatenation.
+- **`IsFileStaleOptions.awaitCleanup`** — opt-in flag on `isFileStale` to await the temp-file unlink before returning. Production keeps the fire-and-forget default for speed; tests pass `true` for deterministic file-system assertions.
+- **`docs/plans/2026-05-21-mcp-merge-fixes.md`** — full design doc covering the F1–F13 dispatch list, checkpoint structure, risk register, and locked decisions.
+
+### Fixed
+
+- **F1 — merge preview returned cm's usage banner as conflicts**. The v0.4 wrapper passed a fictional `--preview` flag, then split cm's "Usage:..." help text into the `conflicts` array. The new preview path runs `cm merge <src> --to=<dst> --machinereadable` (no `--merge`) and parses `FILE_SRC` / `FILE_CONFLICT` / `APPLY` lines. The parser throws `MergeParseError` when it sees a usage banner so the wrapper never substitutes help text for real data.
+- **F2 — merge silently dropped auto-resolved conflicts**. The v0.4 wrapper only inspected output for the substring "conflict" when cm exited non-zero. With destination-bias auto-resolution cm exits 0, so source-side changes vanished without warning (this lost real dev code in the source session). The new parser walks every `FILE_CONFLICT` line regardless of exit code and surfaces auto-resolved entries in `MergeResult.autoResolved` separately from unresolved `conflicts`. `mergedPaths` lists every file the engine touched.
+- **F3 — `cm status --machinereadable` suffix mis-split into the path field**. Plastic 11.x emits `<path> <True|False> NO_MERGES` or `<path> <True|False> Merge from <N>`; the v0.4 two-trailing-token heuristic only handled the 3-token `NO_MERGES` form. The 5-token `Merge from N` form left ` False Merge` glued onto the path. New canonical-suffix regex peels both shapes cleanly; the two-token heuristic remains as a fallback for cm version drift.
+- **F5 — `cm merge` spawned the externally-registered mergetool despite `--nointeractiveresolution`**. That flag only blocks cm's in-process prompts, not the mergetool launch from `client.conf`. `threeWayAuto`/`manual` strategies now run preview-first and refuse to execute when a conflict exists, so `cm merge --merge` is never invoked in a state that could trigger the spawn. Captured visible-to-user during C2 development (the user reported orphan mergetool windows in the taskbar mid-session).
+- **F6 — files the merge engine touched were invisible in `cm status`**. Destination-bias auto-resolutions modify the workspace but don't show up in cm's pending-changes list. The `includeRecentMerge` flag folds them in from the persisted record.
+- **F10 — `cm history` dropped feature-branch revisions**. Without `--moveddeleted`, history for a file that was renamed at any point silently truncates at the rename. The fix adds the flag so the 2026-05-21 EnemyAIController.cs scenario (cs:1256 missing from history despite touching the file) no longer happens.
+- **F11 — `backupNote` text was a dead end**. Tools that returned `bpscm_restore_backup` as the recovery path didn't tell callers how to load it. The text now spells out `ToolSearch select:mcp__plastic-scm__bpscm_restore_backup` so deferred-tool flows are self-documenting.
+- **`cm.exe diff <path>` and `cm.exe merge` direct shellout** (F4, partial F5) — the C1 Bash hook now blocks these from agent shellouts. Tool descriptions also call out the risk explicitly.
+- **`staleDetection` cleanup test flake under load** — the fire-and-forget unlink in `isFileStale` race-conditioned with a single-`setImmediate` assertion. New `awaitCleanup: true` option lets the test await the syscall deterministically while production keeps the fast path. Verified across 3 consecutive full-suite runs with zero flake.
+
+### Refactored
+
+- **`MergeReport` / `MergeResult` shape** — flat `conflicts: string[]` replaced with structured `MergeConflictInfo[]` carrying `{ path, conflictIndex, srcRevSpec, dstRevSpec, baseRevSpec?, resolution }`. `MergeReport` gains `sourceOnlyChanges` / `directoryOps` / `changesetsToMerge`; `MergeResult` gains `autoResolved` / `mergedPaths`. New `MergeStrategy` enum, `MergeConflictResolution` discriminator, `MergeContributors` and `AbortMergeResult` interfaces.
+- **`src/core/mergeParser.ts`** — extracted from the backend so the F1+F2 parsing contract is unit-testable in isolation. Single source of truth for both preview and execute output shapes; handles both workspace-merge (DO_* events) and merge-to (`CHANGESET` line) modes.
+- **`src/core/pendingMergeStore.ts`** — versioned JSON record at `.plastic/bpscm/last-merge.json`. Idempotent clear, version-gated read, conflict-resolution-update helper.
+- **`src/util/glob.ts` + `src/util/protectedPaths.ts`** — minimal glob matcher (no minimatch dependency) and the F13 violation-detection logic factored out for testability.
+- **`bpscm_diff` + `bpscm_merge` tool descriptions** — explicit "do not shell out to `cm.exe`" notes pointing at the C1 guard / new MCP tools.
+
+### Tests
+
+- Unit: 472 → 677 (+205). New files: `cmGuard.test.ts` (32), `cmGuardHook.test.ts` (35), `mergeParser.test.ts` (22), `mergeBackend.test.ts` (16), `pendingMergeStore.test.ts` (11), `conflictResolution.test.ts` (10), `workcopyDiff.test.ts` (7), `c6QolBatch.test.ts` (18), `glob.test.ts` (18), `protectedPaths.test.ts` (9). `cliParsing.test.ts` gains 4 F3 tests; `staleDetection.test.ts` gains a regression-guard for the fire-and-forget default.
+- Integration: 18 → 46 (+28). New files: `cmGuard.test.ts` (13 — both Layer A + Layer B), `merge.test.ts` (6 — F1+F2+F5 regression guards including the mergetool-no-spawn check), `conflictResolution.test.ts` (5 — record write, contributors lookup, status augmentation, subtractive abort), `workcopyDiff.test.ts` (3). `fileHistoryAndBlame.test.ts` gains an F10 regression guard. Verified zero orphan `mergetool.exe` processes after every run.
+- Verified across 3 consecutive `npm test` runs with no flake. Integration: 46/46 every run.
+
+### Dependencies
+
+- Added `diff` (^9) and `@types/diff` (^7) — used by `bpscm_workcopy_diff` for unified-diff generation. ~30 KB added to the bundle, pure JS, zero transitive deps that matter.
+
 ## [0.4.1] - 2026-04-10
 
 ### Fixed
