@@ -36,8 +36,16 @@ export interface PlasticBackend {
 
 	// ── Branch operations ────────────────────────────────────────────
 
-	/** List all branches in the repository. */
-	listBranches(): Promise<BranchInfo[]>;
+	/**
+	 * List branches in the repository, optionally filtered (F8).
+	 *
+	 * Filters:
+	 *   - `currentOnly` — return only the active workspace branch.
+	 *   - `pattern`     — case-insensitive substring match against branch name.
+	 *   - `owner`       — exact match against branch owner (e.g. "alice@org").
+	 *   - `since`       — ISO date; only branches whose `date` is >= this value.
+	 */
+	listBranches(options?: { currentOnly?: boolean; pattern?: string; owner?: string; since?: string }): Promise<BranchInfo[]>;
 	/** Create a new branch from the current head. */
 	createBranch(name: string, comment?: string): Promise<BranchInfo>;
 	/** Delete a branch by its numeric ID. */
@@ -49,6 +57,15 @@ export interface PlasticBackend {
 
 	/** List changesets, optionally filtered by branch and limited in count. */
 	listChangesets(branchName?: string, limit?: number): Promise<ChangesetInfo[]>;
+	/**
+	 * Range query for changesets on a specific branch (F12). Useful for merge-review
+	 * audits: "what landed between cs:N (last sync) and cs:M (this PR)?".
+	 * `since` / `until` are inclusive bounds on changesetid.
+	 */
+	listChangesetsOnBranch(
+		branch: string,
+		options?: { since?: number; until?: number; limit?: number },
+	): Promise<ChangesetInfo[]>;
 	/**
 	 * List merge links (src → dst changeset) across the repository. Used by the
 	 * history graph to draw merge edges in addition to parent edges.

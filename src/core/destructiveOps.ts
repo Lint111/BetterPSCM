@@ -32,6 +32,31 @@ const UNITY_REIMPORT_EXTENSIONS = new Set<string>([
 const UNITY_CRITICAL_SET = new Set<string>(UNITY_CRITICAL_EXTENSIONS);
 
 /**
+ * Build a Unity-reimport warning string for a list of paths a merge touched.
+ * Mirrors the wording from the clean_stale path so callers see a consistent
+ * "Close Unity before…" recommendation. F7 entry point.
+ *
+ * Returns undefined when the touched-paths list contains no reimport-triggering
+ * extensions AND is below the bulk threshold — i.e. nothing to warn about.
+ */
+export function buildMergeUnityReimportWarning(paths: string[]): string | undefined {
+	const reimportFiles = paths.filter((p) => UNITY_REIMPORT_EXTENSIONS.has(extname(p).toLowerCase()));
+	const isBulk = paths.length > BULK_OPERATION_THRESHOLD;
+	if (reimportFiles.length === 0 && !isBulk) return undefined;
+
+	const reimportNote = reimportFiles.length > 0
+		? `${reimportFiles.length} merge-touched file(s) will trigger Unity reimport/recompilation. `
+		: '';
+	const bulkNote = isBulk
+		? `The merge touched ${paths.length} files (above the bulk threshold of ${BULK_OPERATION_THRESHOLD}). `
+		: '';
+	return reimportNote + bulkNote +
+		`If Unity is running, it may re-checkout these files (creating stale CH records). ` +
+		`Close Unity before re-running merges/checkins or run bpscm_checkin which auto-excludes ` +
+		`stale files via retry.`;
+}
+
+/**
  * Minimal structured logger that both the extension (`util/logger.ts`) and the
  * MCP server (stderr JSON) can implement.
  */

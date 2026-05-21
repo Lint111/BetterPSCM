@@ -410,17 +410,54 @@ export class CliBackend implements PlasticBackend {
 		return undefined;
 	}
 
-	async listBranches(): Promise<BranchInfo[]> {
-		const result = await this._execCm([
-			'find', 'branch',
+	async listBranches(options?: {
+		currentOnly?: boolean;
+		pattern?: string;
+		owner?: string;
+		since?: string;
+	}): Promise<BranchInfo[]> {
+		// F8: optional server-side filters reduce token noise on large repos.
+		// `owner` and `since` go through `cm find branch where ...` so they
+		// don't ship gigabytes of branch metadata across the wire. `pattern`
+		// is applied client-side because cm's `name like` syntax has version
+		// drift across Plastic releases. `currentOnly` short-circuits to the
+		// branch-detection path so we don't list anything else.
+		if (options?.currentOnly) {
+			const current = await this.getCurrentBranch();
+			if (!current) return [];
+			const all = await this._listBranchesRaw();
+			return all.filter((b) => b.name === current);
+		}
+
+		const whereClauses: string[] = [];
+		if (options?.owner) {
+			const escapedOwner = options.owner.replace(/'/g, "''");
+			whereClauses.push(`owner = '${escapedOwner}'`);
+		}
+		if (options?.since) {
+			// cm `date > 'yyyy-MM-dd'` is supported by `cm find branch where ...`.
+			const escapedSince = options.since.replace(/'/g, "''");
+			whereClauses.push(`date >= '${escapedSince}'`);
+		}
+
+		const all = await this._listBranchesRaw(whereClauses.length > 0 ? `where ${whereClauses.join(' and ')}` : undefined);
+		if (!options?.pattern) return all;
+		const needle = options.pattern.toLowerCase();
+		return all.filter((b) => b.name.toLowerCase().includes(needle));
+	}
+
+	private async _listBranchesRaw(whereClause?: string): Promise<BranchInfo[]> {
+		const args: string[] = ['find', 'branch'];
+		if (whereClause) args.push(whereClause);
+		args.push(
 			'--format={name}#{id}#{owner}#{date}#{comment}',
 			'--dateformat=yyyy-MM-ddTHH:mm:ssK',
 			'--nototal',
-		]);
+		);
+		const result = await this._execCm(args);
 		if (result.exitCode !== 0) {
 			throw new Error(`cm find branch failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 		}
-
 		const lines = result.stdout.split(/\r?\n/).filter(l => l.length > 0);
 		return lines.map(parseBranchLine).filter((b): b is BranchInfo => b !== undefined);
 	}
@@ -489,6 +526,35 @@ export class CliBackend implements PlasticBackend {
 			throw new Error(`cm find changeset failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 		}
 
+		const records = result.stdout.split('@@CS@@').slice(1);
+		return records.map(parseChangesetRecord).filter((c): c is ChangesetInfo => c !== undefined);
+	}
+
+	async listChangesetsOnBranch(
+		branch: string,
+		options?: { since?: number; until?: number; limit?: number },
+	): Promise<ChangesetInfo[]> {
+		// F12: dedicated range query so callers don't have to write `cm find changeset where ...`
+		// by hand. We use the same record-shape + ISO date format as listChangesets.
+		const escapedBranch = branch.replace(/'/g, "''");
+		const clauses: string[] = [`branch='${escapedBranch}'`];
+		if (options?.since !== undefined) clauses.push(`changesetid >= ${options.since}`);
+		if (options?.until !== undefined) clauses.push(`changesetid <= ${options.until}`);
+		const where = `where ${clauses.join(' and ')} order by changesetid desc`;
+		const args = [
+			'find', 'changeset',
+			where,
+			'--format=@@CS@@{changesetid}#{branch}#{owner}#{date}#{parent}#{comment}',
+			'--dateformat=yyyy-MM-ddTHH:mm:ssK',
+			'--nototal',
+		];
+		if (options?.limit !== undefined && options.limit > 0) {
+			args.push(`--limit=${options.limit}`);
+		}
+		const result = await this._execCm(args);
+		if (result.exitCode !== 0) {
+			throw new Error(`cm find changeset failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
+		}
 		const records = result.stdout.split('@@CS@@').slice(1);
 		return records.map(parseChangesetRecord).filter((c): c is ChangesetInfo => c !== undefined);
 	}

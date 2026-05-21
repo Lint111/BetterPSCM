@@ -15,6 +15,8 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'getPendingMerge', 'getMergeContributors', 'abortMerge',
 	// C5 — workcopy diff needs local disk + cm cat
 	'getWorkcopyDiff',
+	// C6 F12 — range query implemented only on CLI
+	'listChangesetsOnBranch',
 ]);
 
 /** Methods where CLI is tried first, falling back to REST on failure. */

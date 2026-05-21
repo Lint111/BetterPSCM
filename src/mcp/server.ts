@@ -23,7 +23,7 @@ import { PlasticService } from '../core/service';
 import { InMemoryStagingStore } from '../core/stagingStore';
 import { BULK_OPERATION_THRESHOLD } from '../core/safety';
 import { isFileStale } from '../core/staleDetection';
-import { executeDestructiveRevert, AuditLogger } from '../core/destructiveOps';
+import { executeDestructiveRevert, AuditLogger, buildMergeUnityReimportWarning } from '../core/destructiveOps';
 import { createPlasticContext, PlasticContext } from '../core/context';
 import { resolveConfig } from '../util/configResolver';
 import { initDetectedConfig } from '../util/config';
@@ -453,14 +453,52 @@ server.registerTool(
 	'bpscm_branches',
 	{
 		title: 'List Branches',
-		description: 'List all branches in the repository.',
-		inputSchema: z.object({}),
+		description: `List branches in the repository.
+
+Optional filters (F8 — keeps the response small on large repos):
+  - currentOnly: only the active workspace branch.
+  - pattern    : case-insensitive substring match against branch name.
+  - owner      : exact match against branch owner (e.g. "alice@org").
+  - since      : ISO date (yyyy-MM-dd); only branches modified on/after this date.`,
+		inputSchema: z.object({
+			currentOnly: z.boolean().optional().describe('Return only the active workspace branch.'),
+			pattern: z.string().optional().describe('Case-insensitive substring filter on branch name.'),
+			owner: z.string().optional().describe('Exact owner match.'),
+			since: z.string().optional().describe('ISO date (yyyy-MM-dd) — branches modified on/after this date.'),
+		}),
 	},
-	async () => {
+	async ({ currentOnly, pattern, owner, since }) => {
 		try {
-			const branches = await backend().listBranches();
+			const branches = await backend().listBranches({ currentOnly, pattern, owner, since });
 			const current = await backend().getCurrentBranch();
 			return jsonResult({ currentBranch: current, branches });
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// 7b. bpscm_changesets_on_branch — Range query on changesets for a branch (F12).
+server.registerTool(
+	'bpscm_changesets_on_branch',
+	{
+		title: 'Changesets on Branch (Range)',
+		description: `List changesets on a specific branch with an optional inclusive [since, until]
+range on changeset id. Sorted newest-first.
+
+Use for merge-review audits: "what landed between cs:N (last sync) and HEAD?".
+Cheaper than bpscm_list_changesets when you only need recent commits on one branch.`,
+		inputSchema: z.object({
+			branch: z.string().describe('Full branch spec, e.g. "/main" or "/main/feature/foo".'),
+			since: z.number().optional().describe('Inclusive lower bound on changesetid.'),
+			until: z.number().optional().describe('Inclusive upper bound on changesetid.'),
+			limit: z.number().optional().describe('Maximum entries to return (default: cm decides).'),
+		}),
+	},
+	async ({ branch, since, until, limit }) => {
+		try {
+			const changesets = await backend().listChangesetsOnBranch(branch, { since, until, limit });
+			return jsonResult({ branch, changesets });
 		} catch (err) {
 			return errorResult(err instanceof Error ? err.message : String(err));
 		}
@@ -610,7 +648,13 @@ Notes:
 					return jsonResult(report);
 				}
 				const result = await backend().executeMerge(sourceBranch, targetBranch, comment, mergeStrategy);
-				return jsonResult(result);
+				// F7: Unity-reimport warning when the merge touched .cs/.shader/etc
+				// or more than the bulk threshold of files. Same wording as clean_stale.
+				const unityReimportWarning = buildMergeUnityReimportWarning(result.mergedPaths);
+				const response = unityReimportWarning
+					? { ...result, unityReimportWarning }
+					: result;
+				return jsonResult(response);
 			} catch (err) {
 				return errorResult(err instanceof Error ? err.message : String(err));
 			}
@@ -1037,7 +1081,7 @@ To simply un-stage files without discarding changes, use bpscm_unstage.`,
 			}
 			if (backupPath) {
 				result.backupPath = backupPath;
-				result.backupNote = `Working copies backed up to ${backupPath}. Use bpscm_restore_backup to recover if needed.`;
+				result.backupNote = `Working copies backed up to ${backupPath}. To recover, call the bpscm_restore_backup MCP tool (if it isn't already loaded, request it via ToolSearch select:mcp__plastic-scm__bpscm_restore_backup).`;
 			}
 			return jsonResult(result);
 		} catch (err) {
@@ -1240,7 +1284,7 @@ Run this before checkin to avoid commit failures from unchanged files.`,
 			}
 			if (backupPath) {
 				result.backupPath = backupPath;
-				result.backupNote = `Working copies backed up to ${backupPath}. Use bpscm_restore_backup to recover if needed.`;
+				result.backupNote = `Working copies backed up to ${backupPath}. To recover, call the bpscm_restore_backup MCP tool (if it isn't already loaded, request it via ToolSearch select:mcp__plastic-scm__bpscm_restore_backup).`;
 			}
 			return jsonResult(result);
 		} catch (err) {

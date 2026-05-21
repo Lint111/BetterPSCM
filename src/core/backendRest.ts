@@ -119,7 +119,9 @@ export class RestBackend implements PlasticBackend {
 		return new Uint8Array(buf);
 	}
 
-	async listBranches(): Promise<BranchInfo[]> {
+	async listBranches(_options?: { currentOnly?: boolean; pattern?: string; owner?: string; since?: string }): Promise<BranchInfo[]> {
+		// REST backend doesn't yet implement the F8 server-side filters. Caller
+		// can apply pattern/owner/since client-side on the returned list.
 		const client = getClient();
 		const orgName = getOrgName();
 		const repoName = getRepoName();
@@ -210,6 +212,14 @@ export class RestBackend implements PlasticBackend {
 
 		if (error) throw error;
 		log(`Switched to branch "${branchName}"`);
+	}
+
+	async listChangesetsOnBranch(
+		_branch: string,
+		_options?: { since?: number; until?: number; limit?: number },
+	): Promise<ChangesetInfo[]> {
+		// CLI-only query — `cm find changeset` doesn't have a clean REST equivalent.
+		throw new NotSupportedError('listChangesetsOnBranch', this.name);
 	}
 
 	async listChangesets(branchName?: string, limit?: number): Promise<ChangesetInfo[]> {
