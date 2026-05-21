@@ -346,20 +346,22 @@ describe('executeDestructiveRevert', () => {
 		};
 		const backend = mockBackend({
 			// getBaseRevisionContent succeeds but createBackup will fail because
-			// we deliberately pass a bogus backup base dir that can't be created
-			// (a file, not a directory, would also work but this is simpler).
+			// we deliberately pass a bogus backup base dir that can't be created.
 			getBaseRevisionContent: vi.fn().mockRejectedValue(new Error('read failed')),
 		});
 		const { root, relPath } = tempWorkspaceWithFile('foo.txt', 'content');
-		// Point backupBaseDir at a path that forces mkdir to fail — use a null char
-		// which is illegal in POSIX paths.
+		// Force mkdir failure with an unwritable path. A NUL byte is illegal
+		// in paths on every platform Node supports (Linux, macOS, Windows),
+		// so this triggers the catch-block on POSIX AND on Windows. The
+		// previous `/dev/null/...` trick only worked on POSIX — Windows
+		// happily creates a `dev/null/...` subtree under the cwd.
 		const result = await executeDestructiveRevert({
 			tool: 'test',
 			files: [relPath],
 			backend,
 			workspaceRoot: root,
 			workspaceName: 'test',
-			backupBaseDir: '/dev/null/cannot-create-here',
+			backupBaseDir: 'cannot\0create\0here',
 			audit: auditLogger,
 		});
 		// Operation still completes despite backup failure

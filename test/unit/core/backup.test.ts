@@ -48,27 +48,35 @@ describe('backup module', () => {
         });
 
         it('rejects parent-directory traversal via ".." in workspace name', () => {
-            // Without sanitization, `..` would resolve to the parent of /base.
+            // Without sanitization, `..` would resolve to the parent of the base.
             // The sanitizer must collapse the `..` into a safe literal.
-            const result = resolveBackupDir('..', '/base');
+            // Use a platform-resolved base so the prefix check works on both
+            // POSIX (/base) and Windows (\base) — `path.join('/base', x)` on
+            // Windows produces `\base\x`, so we anchor the assertion to the
+            // resolved base string from the same path call.
+            const baseInput = '/base';
+            const resolvedBase = path.join(baseInput, '.');
+            const result = resolveBackupDir('..', baseInput);
             // path.basename + sanitize should produce a single-component name
             // that does NOT equal `..` or `.` or an empty string.
             const component = path.basename(result);
             expect(component).not.toBe('..');
             expect(component).not.toBe('.');
             expect(component.length).toBeGreaterThan(0);
-            // The resolved dir must still be a child of /base
-            expect(result.startsWith('/base' + path.sep) || result === '/base').toBe(true);
+            // The resolved dir must still be a child of the base dir.
+            expect(result.startsWith(resolvedBase + path.sep) || result === resolvedBase).toBe(true);
         });
 
         it('rejects slashes hiding inside workspace name', () => {
             // A workspace name like `../etc` has both `/` and `..`. Both must
-            // be neutralized so the backup dir stays inside /base.
-            const result = resolveBackupDir('../etc/passwd', '/base');
+            // be neutralized so the backup dir stays inside the base dir.
+            const baseInput = '/base';
+            const resolvedBase = path.join(baseInput, '.');
+            const result = resolveBackupDir('../etc/passwd', baseInput);
             const component = path.basename(result);
             expect(component).not.toContain('..');
             expect(component).not.toContain('/');
-            expect(result.startsWith('/base' + path.sep) || result === '/base').toBe(true);
+            expect(result.startsWith(resolvedBase + path.sep) || result === resolvedBase).toBe(true);
         });
     });
 
