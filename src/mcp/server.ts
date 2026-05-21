@@ -374,7 +374,11 @@ server.registerTool(
 	'bpscm_diff',
 	{
 		title: 'Changeset Diff',
-		description: 'List files changed in a specific changeset compared to its parent.',
+		description: `List files changed in a specific changeset compared to its parent.
+
+NOTE: Do not shell out to "cm.exe diff <path>" directly — it spawns the configured diff
+tool and stalls the session. Use this tool for changeset-vs-changeset diffs, or
+bpscm_workcopy_diff for working-copy-vs-base text diffs.`,
 		inputSchema: z.object({
 			changesetId: z.number().describe('Changeset ID'),
 			parentId: z.number().describe('Parent changeset ID'),
@@ -384,6 +388,39 @@ server.registerTool(
 		try {
 			const diff = await backend().getChangesetDiff(changesetId, parentId);
 			return jsonResult(diff);
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// 5b. bpscm_workcopy_diff — Working-copy-vs-base unified text diff (C5).
+server.registerTool(
+	'bpscm_workcopy_diff',
+	{
+		title: 'Working Copy Diff',
+		description: `Return a unified-diff comparing a file's working copy to its base revision.
+
+Mirrors the shape of "git diff <path>" — the headless-safe replacement for
+"cm.exe diff <path>", which spawns Plastic's configured diff tool and stalls
+the session (rejected by the C1 in-wrapper guard).
+
+Returns { path, unchanged, isBinary, diff, workcopyBytes, baseBytes }.
+- unchanged=true  → the file is byte-identical to base (no diff produced)
+- isBinary=true   → first 8 KB contains a NUL byte; diff text is empty but
+                     the size counters tell you the file changed
+- diff            → unified-diff text suitable for printing or further parsing
+
+Implementation: fetches base via "cm cat <path> --raw", reads workcopy from
+disk, runs the result through the npm "diff" package's createTwoFilesPatch.`,
+		inputSchema: z.object({
+			path: z.string().describe('Workspace-relative or absolute path to a file in the workspace.'),
+		}),
+	},
+	async ({ path }) => {
+		try {
+			const result = await backend().getWorkcopyDiff(path);
+			return jsonResult(result);
 		} catch (err) {
 			return errorResult(err instanceof Error ? err.message : String(err));
 		}
@@ -552,7 +589,10 @@ Notes:
     go through a machine-readable parser that surfaces every FILE_CONFLICT regardless of cm
     exit code. See docs/plans/2026-05-21-mcp-merge-fixes.md.
   - Headless-safety flags (--machinereadable, --fieldseparator, --endlineseparator) are
-    auto-injected by the in-wrapper guard; callers do not need to pass them.`,
+    auto-injected by the in-wrapper guard; callers do not need to pass them.
+  - Do NOT shell out to "cm.exe merge" directly from Bash — it spawns Plastic's configured
+    mergetool on unresolvable conflicts and stalls the session. The C1 Bash hook blocks
+    these calls; this MCP tool is the headless-safe entry point.`,
 		inputSchema: z.object({
 			sourceBranch: z.string().describe('Source branch name'),
 			targetBranch: z.string().describe('Target branch name'),

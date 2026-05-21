@@ -37,6 +37,7 @@ import type {
 	MergeStrategy,
 	MergeContributors,
 	AbortMergeResult,
+	WorkcopyDiff,
 	LockRuleInfo,
 	LockInfo,
 } from './types';
@@ -997,6 +998,65 @@ export class CliBackend implements PlasticBackend {
 		return null;
 	}
 
+	// C5 — Headless-safe working-copy diff (replaces the unsafe `cm diff <path>`
+	// spawn that C1's guard rejects). Fetches base via `cm cat`, reads workcopy
+	// from disk, produces unified-diff text via the `diff` package.
+	async getWorkcopyDiff(path: string): Promise<WorkcopyDiff> {
+		const base = await this.getBaseRevisionContent(path);
+		if (!base) {
+			throw new Error(`Could not fetch base revision for "${path}". File may be private or the path is wrong.`);
+		}
+
+		// Read working copy from disk. We honor the scoped workspace root so
+		// callers can pass either workspace-relative or absolute paths.
+		const wsRoot = this._workspaceRoot();
+		const { readFile } = await import('fs/promises');
+		const { isAbsolute, join } = await import('path');
+		const absPath = isAbsolute(path) ? path : wsRoot ? join(wsRoot, path) : path;
+
+		let workcopy: Buffer;
+		try {
+			workcopy = await readFile(absPath);
+		} catch (err) {
+			throw new Error(`Could not read working copy at "${absPath}": ${err instanceof Error ? err.message : String(err)}`);
+		}
+
+		// Byte-identical → no diff to produce.
+		if (workcopy.equals(base)) {
+			return {
+				path, unchanged: true, isBinary: false,
+				diff: '', workcopyBytes: workcopy.length, baseBytes: base.length,
+			};
+		}
+
+		// Binary heuristic: a NUL byte in the first 8 KB of either side means
+		// we won't try to produce text diff (output would be garbage). The
+		// caller still learns that something changed via `unchanged: false`.
+		const looksBinary = hasNullByte(workcopy.subarray(0, 8192)) || hasNullByte(base.subarray(0, 8192));
+		if (looksBinary) {
+			return {
+				path, unchanged: false, isBinary: true,
+				diff: '', workcopyBytes: workcopy.length, baseBytes: base.length,
+			};
+		}
+
+		// Unified-diff via the `diff` package. Use the same path on both sides
+		// so consumers can apply the patch to either copy without rewriting paths.
+		const { createTwoFilesPatch } = await import('diff');
+		const patch = createTwoFilesPatch(
+			path,
+			path,
+			base.toString('utf8'),
+			workcopy.toString('utf8'),
+			'base revision',
+			'working copy',
+		);
+		return {
+			path, unchanged: false, isBinary: false,
+			diff: patch, workcopyBytes: workcopy.length, baseBytes: base.length,
+		};
+	}
+
 	// Phase 5 — Merges
 	//
 	// Both checkMergeAllowed (preview) and executeMerge (execute) route their
@@ -1412,6 +1472,14 @@ function parseChangesetRecordNoParent(rec: string): ChangesetInfo | undefined {
 		comment: commentRaw || undefined,
 		parent: id > 0 ? id - 1 : 0, // best-guess sequential parent
 	};
+}
+
+/** Returns true if `buf` contains a NUL byte — heuristic for binary content. */
+function hasNullByte(buf: Buffer | Uint8Array): boolean {
+	for (let i = 0; i < buf.length; i++) {
+		if (buf[i] === 0) return true;
+	}
+	return false;
 }
 
 function parseBranchLine(line: string): BranchInfo | undefined {

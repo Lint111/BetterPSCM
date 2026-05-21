@@ -370,6 +370,27 @@ export interface MergeContributors {
 }
 
 /**
+ * Result of `bpscm_workcopy_diff`. Unified-diff text comparing a file's
+ * working copy to its base revision. Mirrors what `git diff <path>` would
+ * produce. C5 — fills the headless-safe gap left by C1's guard rejecting
+ * bare `cm diff <path>` working-copy invocations.
+ */
+export interface WorkcopyDiff {
+	/** Workspace-relative path that was diffed. */
+	path: string;
+	/** True when no diff was produced because the file is byte-identical to base. */
+	unchanged: boolean;
+	/** True when the file is detected as binary; diff text is empty in this case. */
+	isBinary: boolean;
+	/** Unified-diff text (empty when unchanged or isBinary). */
+	diff: string;
+	/** Size of the workspace file in bytes. */
+	workcopyBytes: number;
+	/** Size of the base revision in bytes. */
+	baseBytes: number;
+}
+
+/**
  * Result of `bpscm_abort_merge`. Aborts a merge by creating a subtractive
  * revert changeset on the destination branch, which removes the merge's
  * effect without rewriting history. The backup directory uses the same

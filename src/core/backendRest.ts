@@ -7,7 +7,7 @@ import type {
 	ReviewerInfo, CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
 	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeConflictInfo,
-	MergeContributors, AbortMergeResult,
+	MergeContributors, AbortMergeResult, WorkcopyDiff,
 	LockRuleInfo, LockInfo,
 } from './types';
 import type { CheckInRequest } from './types';
@@ -717,6 +717,11 @@ export class RestBackend implements PlasticBackend {
 	// Phase 7 — get base revision content for backup
 	async getBaseRevisionContent(_path: string): Promise<Buffer | null> {
 		throw new NotSupportedError('getBaseRevisionContent', this.name);
+	}
+
+	// C5 — workcopy diff is CLI-only (needs local disk read + cm cat)
+	async getWorkcopyDiff(_path: string): Promise<WorkcopyDiff> {
+		throw new NotSupportedError('getWorkcopyDiff', this.name);
 	}
 
 	// Phase 5 — Locks

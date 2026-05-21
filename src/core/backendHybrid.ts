@@ -13,6 +13,8 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'listBranches', 'listMerges', 'findChangesetsTouchingPath',
 	// C3 — conflict surface lives on the CLI side (local workspace state)
 	'getPendingMerge', 'getMergeContributors', 'abortMerge',
+	// C5 — workcopy diff needs local disk + cm cat
+	'getWorkcopyDiff',
 ]);
 
 /** Methods where CLI is tried first, falling back to REST on failure. */

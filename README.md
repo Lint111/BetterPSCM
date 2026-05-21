@@ -41,7 +41,7 @@ Feature-complete Plastic SCM integration for VS Code — staging, diffs, branche
 - **SSO auto-login** — Picks up Unity SSO tokens from the Plastic desktop client
 
 ### AI Agent Support (MCP)
-- **19 MCP tools** — Status, stage, checkin, diff, branches, merge, reviews, review audit, and more
+- **23 MCP tools** — Status, stage, checkin, diff, branches, merge, reviews, review audit, conflict surface (list/contributors/abort), workcopy diff, and more
 - **3 resources** — Live workspace status, branch, and staged files
 - **2 prompts** — Commit message generation and code review summaries
 - **Standalone mode** — Run `node dist/mcp-server.js --workspace /path` without VS Code

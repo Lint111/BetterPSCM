@@ -5,6 +5,7 @@ import type {
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
 	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeContributors, AbortMergeResult,
+	WorkcopyDiff,
 	LockRuleInfo, LockInfo,
 } from './types';
 
@@ -122,6 +123,18 @@ export interface PlasticBackend {
 	removeFromSourceControl(paths: string[]): Promise<string[]>;
 	/** Fetch the base (server) revision content of a file for backup purposes. */
 	getBaseRevisionContent(path: string): Promise<Buffer | null>;
+
+	/**
+	 * Headless-safe working-copy diff. Compares the file at `path` against its
+	 * base revision (the one the workspace was loaded at) and returns the
+	 * unified-diff text. Mirrors `git diff <path>` shape.
+	 *
+	 * Why this exists (C5): C1's guard rewrites/rejects bare `cm diff <path>`
+	 * working-copy invocations because Plastic's CLI spawns the configured
+	 * diff tool by default. This method is the headless replacement —
+	 * agents should call `bpscm_workcopy_diff` instead of shelling out.
+	 */
+	getWorkcopyDiff(path: string): Promise<WorkcopyDiff>;
 
 	// ── Merges ───────────────────────────────────────────────────────
 
