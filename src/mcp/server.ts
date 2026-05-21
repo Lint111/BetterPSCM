@@ -175,15 +175,18 @@ server.registerTool(
 
 Set detect_stale=true to run SHA-256 content comparison and accurately flag CO and CH files that have no real content changes (stale checkouts). Without this flag, CO files are flagged as possiblyStale (may have real changes) — detect_stale=true confirms via content hash.
 
+Set includeRecentMerge=true to augment the result with files touched by the most recent merge that cm omits from status (F6 fix — destination-bias auto-resolved files are otherwise invisible). Augmented entries carry a "mergeOrigin" field set to "mergedClean" (touched but not in cm status) or "mergedAutoResolved" (in cm status AND was a tracked conflict).
+
 TIP: Use detect_stale=true before staging/checkin to avoid commit failures from stale files.`,
 		inputSchema: z.object({
 			showPrivate: z.boolean().optional().describe('Include unversioned files (default: true)'),
 			detect_stale: z.boolean().optional().describe('Run cm diff to accurately detect stale CH files. Adds ~1s but prevents checkin failures. (default: false)'),
+			includeRecentMerge: z.boolean().optional().describe('Augment status with files touched by the most recent merge that cm omits (F6 fix). (default: false)'),
 		}),
 	},
-	async ({ showPrivate, detect_stale }) => {
+	async ({ showPrivate, detect_stale, includeRecentMerge }) => {
 		try {
-			const result = await backend().getStatus(showPrivate ?? true);
+			const result = await backend().getStatus(showPrivate ?? true, { includeRecentMerge: includeRecentMerge ?? false });
 
 			// Build set of stale CO+CH files via SHA-256 hash comparison (if requested)
 			const stalePaths = new Set<string>();
@@ -222,6 +225,7 @@ TIP: Use detect_stale=true before staging/checkin to avoid commit failures from 
 					staged: getService().isStaged(c.path),
 					possiblyStale,
 					...(c.sourcePath ? { sourcePath: c.sourcePath } : {}),
+					...(c.mergeOrigin ? { mergeOrigin: c.mergeOrigin } : {}),
 				};
 			});
 			return jsonResult({ branch: await backend().getCurrentBranch(), changes });
@@ -566,6 +570,90 @@ Notes:
 					return jsonResult(report);
 				}
 				const result = await backend().executeMerge(sourceBranch, targetBranch, comment, mergeStrategy);
+				return jsonResult(result);
+			} catch (err) {
+				return errorResult(err instanceof Error ? err.message : String(err));
+			}
+		});
+	},
+);
+
+// 12a–c. C3 — Conflict surface (F6 + F9)
+
+// bpscm_list_pending_merges — Read the most recent persisted merge record.
+server.registerTool(
+	'bpscm_list_pending_merges',
+	{
+		title: 'List Pending Merges',
+		description: `Return the most recent merge record persisted by bpscm_merge.
+
+After every successful executeMerge call, the wrapper writes a record to
+.plastic/bpscm/last-merge.json with the source/target branches, strategy,
+resulting changeset, conflict list, auto-resolved list, and full mergedPaths.
+This tool reads that record so callers can audit what the last merge did —
+especially useful given F6, where 'cm status' silently hides files that
+destination-bias auto-resolution touched.
+
+Returns { record: null } when no merge has been performed since the last
+abortMerge / clearPendingMerge.`,
+		inputSchema: z.object({}),
+	},
+	async () => {
+		try {
+			const record = await backend().getPendingMerge();
+			return jsonResult({ record: record ?? null });
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// bpscm_get_merge_contributors — Structured contributor info for a single conflict.
+server.registerTool(
+	'bpscm_get_merge_contributors',
+	{
+		title: 'Get Merge Contributors',
+		description: `Return structured src / dst / base contributor info for one file in
+the most recent merge. Pull the actual file content via bpscm_diff (with
+the returned revspecs) when you need to compare bytes.
+
+Throws when the path is not tracked in the pending merge record.`,
+		inputSchema: z.object({
+			path: z.string().describe('Path of the merge-touched file. Server-relative or workspace-relative; matched with case-insensitive suffix logic.'),
+		}),
+	},
+	async ({ path }) => {
+		try {
+			const contributors = await backend().getMergeContributors(path);
+			return jsonResult(contributors);
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// bpscm_abort_merge — Revert the most recent merge via subtractive merge.
+server.registerTool(
+	'bpscm_abort_merge',
+	{
+		title: 'Abort Merge',
+		description: `Revert the most recent merge.
+
+Creates a subtractive-merge changeset that undoes the effect of the merge
+changeset on the destination branch. The original merge changeset stays in
+history; the revert is non-destructive. The pending-merge record is cleared
+after the revert completes.
+
+Use when: a merge produced unexpected results and you want to roll it back
+without rewriting history. Pair with bpscm_list_pending_merges first to
+confirm the right merge will be reverted.`,
+		inputSchema: z.object({}),
+	},
+	async () => {
+		return withMcpLock(async () => {
+			try {
+				const result = await backend().abortMerge();
+				notifyStateChanged('bpscm_abort_merge');
 				return jsonResult(result);
 			} catch (err) {
 				return errorResult(err instanceof Error ? err.message : String(err));

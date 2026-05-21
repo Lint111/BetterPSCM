@@ -11,6 +11,8 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'getBaseRevisionContent', 'getBlame', 'getFileHistory',
 	'resolveRevisionPaths', 'checkMergeAllowed', 'executeMerge',
 	'listBranches', 'listMerges', 'findChangesetsTouchingPath',
+	// C3 — conflict surface lives on the CLI side (local workspace state)
+	'getPendingMerge', 'getMergeContributors', 'abortMerge',
 ]);
 
 /** Methods where CLI is tried first, falling back to REST on failure. */

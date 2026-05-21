@@ -7,6 +7,7 @@ import type {
 	ReviewerInfo, CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
 	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeConflictInfo,
+	MergeContributors, AbortMergeResult,
 	LockRuleInfo, LockInfo,
 } from './types';
 import type { CheckInRequest } from './types';
@@ -19,7 +20,9 @@ import { normalizeChange, NotSupportedError } from './types';
 export class RestBackend implements PlasticBackend {
 	readonly name = 'REST API';
 
-	async getStatus(showPrivate: boolean): Promise<StatusResult> {
+	async getStatus(showPrivate: boolean, _options?: { includeRecentMerge?: boolean }): Promise<StatusResult> {
+		// REST backend ignores `includeRecentMerge` — the merge record is a CLI-only
+		// concept (state on the local workspace's .plastic/ folder, not server-side).
 		const client = getClient();
 		const orgName = getOrgName();
 		const workspaceGuid = getWorkspaceGuid();
@@ -686,6 +689,17 @@ export class RestBackend implements PlasticBackend {
 			mergedPaths: (d?.mergedFiles ?? d?.affectedFiles ?? []).map((f: any) => f?.path ?? String(f)),
 		};
 	}
+	// C3 — Conflict surface (CLI-only; merge record is local workspace state)
+	async getPendingMerge(): Promise<undefined> {
+		return undefined;
+	}
+	async getMergeContributors(_path: string): Promise<MergeContributors> {
+		throw new NotSupportedError('getMergeContributors', this.name);
+	}
+	async abortMerge(): Promise<AbortMergeResult> {
+		throw new NotSupportedError('abortMerge', this.name);
+	}
+
 	// Phase 6 — Undo checkout (REST API doesn't support this, delegate to CLI)
 	async undoCheckout(_paths: string[]): Promise<string[]> {
 		throw new NotSupportedError('undoCheckout', this.name);

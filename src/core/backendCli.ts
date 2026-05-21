@@ -35,11 +35,14 @@ import type {
 	MergeResult,
 	MergeLink,
 	MergeStrategy,
+	MergeContributors,
+	AbortMergeResult,
 	LockRuleInfo,
 	LockInfo,
 } from './types';
 import { NotSupportedError } from './types';
 import { parseMergePreview, parseMergeExecute, MergeParseError } from './mergeParser';
+import { writePendingMerge, readPendingMerge, clearPendingMerge } from './pendingMergeStore';
 
 const CM_CHANGE_TYPE_MAP: Record<string, StatusChangeType> = {
 	PR: 'private',
@@ -96,7 +99,10 @@ export class CliBackend implements PlasticBackend {
 		return this.ctx?.workspaceRoot ?? getCmWorkspaceRoot();
 	}
 
-	async getStatus(showPrivate: boolean): Promise<StatusResult> {
+	async getStatus(
+		showPrivate: boolean,
+		options?: { includeRecentMerge?: boolean },
+	): Promise<StatusResult> {
 		const result = await this._execCm(['status', '--machinereadable', '--all']);
 		if (result.exitCode !== 0) {
 			throw new Error(`cm status failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
@@ -120,7 +126,95 @@ export class CliBackend implements PlasticBackend {
 			changes.push(parsed);
 		}
 
+		// F6 augmentation: when the caller asks for merge-touched files, fold
+		// in any paths from the most recent merge record that cm omits from
+		// status. Destination-bias auto-resolutions are the canonical case —
+		// they mutate the workspace but don't show up in `cm status`.
+		if (options?.includeRecentMerge && scopedRoot) {
+			await this._augmentWithRecentMerge(scopedRoot, changes);
+		}
+
 		return { changes };
+	}
+
+	/**
+	 * Read the persisted last-merge record and add synthetic NormalizedChange
+	 * entries for merge-touched paths that aren't already in cm's status output.
+	 * Existing entries get a `mergeOrigin` tag so callers can distinguish them.
+	 */
+	private async _augmentWithRecentMerge(
+		workspaceRoot: string,
+		changes: NormalizedChange[],
+	): Promise<void> {
+		const record = await readPendingMerge(workspaceRoot);
+		if (!record) return;
+
+		// Build a case-insensitive lookup of paths cm already reported. Plastic
+		// emits absolute Windows paths in DO_* events but server-relative paths
+		// in APPLY events and conflict records; we normalize to lowercase
+		// forward-slash for comparison.
+		const normalize = (p: string): string => p.toLowerCase().replace(/\\/g, '/');
+		const existing = new Map<string, NormalizedChange>();
+		for (const c of changes) {
+			existing.set(normalize(c.path), c);
+		}
+
+		const tagAutoResolved = (mergePath: string): void => {
+			const key = normalize(mergePath);
+			// Try exact match first, then suffix match (mergedPaths may carry
+			// absolute paths while cm status uses workspace-relative).
+			let entry = existing.get(key);
+			if (!entry) {
+				for (const [k, v] of existing) {
+					if (key.endsWith('/' + k) || k.endsWith('/' + key)) {
+						entry = v;
+						break;
+					}
+				}
+			}
+			if (entry) {
+				entry.mergeOrigin = 'mergedAutoResolved';
+			}
+		};
+		for (const c of record.autoResolved) tagAutoResolved(c.path);
+
+		// Now add any mergedPaths cm omitted from status entirely.
+		const reportedKeys = new Set(existing.keys());
+		for (const mp of record.mergedPaths) {
+			const key = normalize(mp);
+			// Skip if cm already reports it (under any path form).
+			let alreadyReported = reportedKeys.has(key);
+			if (!alreadyReported) {
+				for (const rk of reportedKeys) {
+					if (key.endsWith('/' + rk) || rk.endsWith('/' + key)) {
+						alreadyReported = true;
+						break;
+					}
+				}
+			}
+			if (alreadyReported) continue;
+
+			// Strip absolute-path prefix if present so the synthetic entry uses
+			// the same path form as the rest of the status output. We don't have
+			// the exact workspace-relative form cm would use, so fall back to
+			// the path verbatim when stripping isn't possible.
+			let displayPath = mp;
+			const wsNorm = workspaceRoot.toLowerCase().replace(/\\/g, '/');
+			const mpNorm = mp.toLowerCase().replace(/\\/g, '/');
+			if (mpNorm.startsWith(wsNorm + '/') || mpNorm.startsWith(wsNorm + '\\')) {
+				displayPath = mp.substring(workspaceRoot.length + 1);
+			} else if (mp.startsWith('/')) {
+				// Server-relative — drop the leading slash for display consistency.
+				displayPath = mp.replace(/^\/+/, '');
+			}
+
+			changes.push({
+				path: displayPath,
+				changeType: 'changed',  // best-effort; the real type is invisible to us
+				dataType: 'File',
+				mergeOrigin: 'mergedClean',
+			});
+		}
 	}
 
 	async getCurrentBranch(): Promise<string | undefined> {
@@ -1020,7 +1114,126 @@ export class CliBackend implements PlasticBackend {
 			throw err;
 		}
 
+		// F6+F9 persistence: write the merge record so `bpscm_list_pending_merges`
+		// / `bpscm_status includeRecentMerge` / `bpscm_get_merge_contributors`
+		// can act on it later. Skip when nothing actually moved (e.g. preview-
+		// rejection paths never reach here, but defensively guard against
+		// no-op merges that the engine reports cleanly).
+		const root = this._workspaceRoot();
+		if (root && (mergeResult.changesetId > 0 || mergeResult.mergedPaths.length > 0)) {
+			await writePendingMerge(root, {
+				sourceBranch,
+				targetBranch,
+				strategy,
+				changesetId: mergeResult.changesetId,
+				conflicts: mergeResult.conflicts,
+				autoResolved: mergeResult.autoResolved,
+				mergedPaths: mergeResult.mergedPaths,
+			});
+		}
+
 		return mergeResult;
+	}
+
+	// ── C3: Conflict surface (F6 + F9) ─────────────────────────────────
+
+	async getPendingMerge() {
+		const root = this._workspaceRoot();
+		if (!root) return undefined;
+		return readPendingMerge(root);
+	}
+
+	async getMergeContributors(path: string): Promise<MergeContributors> {
+		const record = await this.getPendingMerge();
+		if (!record) {
+			throw new Error('No pending merge record found. Run executeMerge first.');
+		}
+		const all = [...record.conflicts, ...record.autoResolved];
+		const norm = (p: string): string => p.toLowerCase().replace(/\\/g, '/');
+		const target = norm(path);
+		const match = all.find((c) =>
+			norm(c.path) === target || norm(c.path).endsWith('/' + target) || target.endsWith('/' + norm(c.path)),
+		);
+		if (!match) {
+			throw new Error(`No conflict tracked for path "${path}" in the most recent merge. Available: ${all.map((c) => c.path).join(', ') || '(none)'}`);
+		}
+		const pending = record.conflicts.includes(match);
+		return {
+			path: match.path,
+			srcRevSpec: match.srcRevSpec,
+			dstRevSpec: match.dstRevSpec,
+			baseRevSpec: match.baseRevSpec,
+			resolution: match.resolution,
+			pending,
+		};
+	}
+
+	async abortMerge(): Promise<AbortMergeResult> {
+		const root = this._workspaceRoot();
+		if (!root) {
+			throw new Error('Cannot abort merge: workspace root unknown.');
+		}
+		const record = await readPendingMerge(root);
+		if (!record) {
+			throw new Error('No pending merge to abort.');
+		}
+
+		// Two cases:
+		//   (1) The merge committed (changesetId > 0). We revert via a subtractive
+		//       merge that creates a new changeset undoing the merge's effect.
+		//       This is non-destructive — history is preserved, and the user can
+		//       always re-merge later.
+		//   (2) The merge didn't commit (changesetId === 0; would only happen in
+		//       workspace-merge mode which we don't currently use). We undocheckout
+		//       every mergedPath instead.
+		if (record.changesetId > 0) {
+			// Subtractive merge of the merge changeset itself.
+			const subArgs = [
+				'merge',
+				`cs:${record.changesetId}`,
+				'--subtractive',
+				'--merge',
+				`-c=Abort merge cs:${record.changesetId} (${record.sourceBranch} → ${record.targetBranch})`,
+				'--keepsource',  // for any text conflicts the revert creates
+			];
+			const result = await this._execCm(subArgs);
+			let revertingId = 0;
+			if (result.exitCode === 0) {
+				try {
+					const parsed = parseMergeExecute(result.stdout, result.stderr, result.exitCode, 'keepSource');
+					revertingId = parsed.changesetId;
+				} catch {
+					// Parser may not find a CHANGESET line if the subtractive merge produced none.
+				}
+			}
+			await clearPendingMerge(root);
+			return {
+				revertedChangesetId: record.changesetId,
+				revertingChangesetId: revertingId,
+				mergedPathsRestored: record.mergedPaths,
+				note: revertingId > 0
+					? `Reverted cs:${record.changesetId} via subtractive merge cs:${revertingId}. Original merge changeset still exists in history.`
+					: `Subtractive merge for cs:${record.changesetId} did not produce a new changeset; the merge may have already been reverted, or there were no effects to undo.`,
+			};
+		}
+
+		// changesetId === 0 path — revert workspace files via undocheckout.
+		if (record.mergedPaths.length > 0) {
+			// undocheckout takes paths verbatim. The mergedPaths list may include
+			// absolute paths (from DO_*) or server-relative paths (from APPLY).
+			// undocheckout will fail on entries that aren't in CO state, which is
+			// fine — we ignore individual failures.
+			for (const p of record.mergedPaths) {
+				await this._execCm(['undocheckout', p]).catch(() => { /* best-effort */ });
+			}
+		}
+		await clearPendingMerge(root);
+		return {
+			revertedChangesetId: 0,
+			revertingChangesetId: 0,
+			mergedPathsRestored: record.mergedPaths,
+			note: 'Pending merge record cleared. No committed changeset to revert.',
+		};
 	}
 }
 

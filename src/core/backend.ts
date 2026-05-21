@@ -4,7 +4,7 @@ import type {
 	UpdateResult, CodeReviewInfo, ReviewCommentInfo, ReviewerInfo,
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
-	MergeReport, MergeResult, MergeLink, MergeStrategy,
+	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeContributors, AbortMergeResult,
 	LockRuleInfo, LockInfo,
 } from './types';
 
@@ -18,7 +18,14 @@ export interface PlasticBackend {
 	// ── Workspace status & checkin ───────────────────────────────────
 
 	/** Retrieve pending workspace changes, optionally including private (untracked) files. */
-	getStatus(showPrivate: boolean): Promise<StatusResult>;
+	/**
+	 * Get pending workspace changes.
+	 *
+	 * `options.includeRecentMerge=true` augments the result with files touched
+	 * by the most recent merge that cm omits from status output (F6 fix —
+	 * destination-bias auto-resolved files are otherwise invisible).
+	 */
+	getStatus(showPrivate: boolean, options?: { includeRecentMerge?: boolean }): Promise<StatusResult>;
 	/** Return the current branch name, or undefined if it cannot be determined. */
 	getCurrentBranch(): Promise<string | undefined>;
 	/** Check in the given file paths with a commit comment. */
@@ -141,6 +148,32 @@ export interface PlasticBackend {
 		comment?: string,
 		strategy?: MergeStrategy,
 	): Promise<MergeResult>;
+
+	/**
+	 * Read the most recent persisted merge record (the one a successful
+	 * `executeMerge` writes to `.plastic/bpscm/last-merge.json`). Returns
+	 * undefined when no record exists — never throws. CLI-backend only;
+	 * the REST backend returns undefined since the record is local state.
+	 */
+	getPendingMerge(): Promise<import('./pendingMergeStore').PendingMergeRecord | undefined>;
+
+	/**
+	 * Resolve a single file's merge contributors from the persisted record.
+	 * Throws when the path doesn't match any tracked conflict or auto-resolved
+	 * entry. Caller can fetch contributor content via `getFileContent(revSpec)`.
+	 */
+	getMergeContributors(path: string): Promise<MergeContributors>;
+
+	/**
+	 * Abort the most recent merge: take a backup, create a subtractive merge
+	 * to revert its effect, and clear the pending-merge record. Throws when
+	 * no pending merge exists.
+	 *
+	 * Uses the same backup infrastructure as `cleanStale` so recovery is via
+	 * `bpscm_restore_backup`. Destructive — only invoke when the user
+	 * explicitly asks to undo a merge.
+	 */
+	abortMerge(): Promise<AbortMergeResult>;
 
 	// ── Locks ────────────────────────────────────────────────────────
 

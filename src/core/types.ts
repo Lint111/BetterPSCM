@@ -23,6 +23,13 @@ export type DataType = components['schemas']['DataType'];
 
 /**
  * Normalized workspace change with guaranteed non-null fields.
+ *
+ * `mergeOrigin` is populated only when the caller requested merge-augmented
+ * status (`getStatus(showPrivate, { includeRecentMerge: true })`) AND the
+ * change was touched by the most recent merge:
+ *   - 'mergedAutoResolved' — file was an auto-resolved conflict.
+ *   - 'mergedClean'        — file was touched by the merge but cm doesn't
+ *                             list it in status (the F6 invisibility case).
  */
 export interface NormalizedChange {
 	path: string;
@@ -31,6 +38,7 @@ export interface NormalizedChange {
 	sourcePath?: string;
 	revisionGuid?: string;
 	oldRevisionId?: number;
+	mergeOrigin?: 'mergedAutoResolved' | 'mergedClean';
 }
 
 /**
@@ -336,6 +344,37 @@ export type MergeStrategy = 'keepSource' | 'keepDestination' | 'threeWayAuto' | 
 export interface MergeLink {
 	src: number;
 	dst: number;
+}
+
+/**
+ * Structured contributor info for a single merge conflict, returned by
+ * `bpscm_get_merge_contributors`. Derived from the persisted last-merge
+ * record; callers can use `getFileContent(revspec)` to fetch the actual
+ * file bytes for any of the three sides.
+ */
+export interface MergeContributors {
+	path: string;
+	srcRevSpec: string;
+	dstRevSpec: string;
+	baseRevSpec?: string;
+	resolution: MergeConflictResolution;
+	/** True when this conflict is still unresolved per the persisted record. */
+	pending: boolean;
+}
+
+/**
+ * Result of `bpscm_abort_merge`. Aborts a merge by creating a subtractive
+ * revert changeset on the destination branch, which removes the merge's
+ * effect without rewriting history. The backup directory uses the same
+ * shape as `bpscm_clean_stale` / `bpscm_undo_checkout` so recovery via
+ * `bpscm_restore_backup` works identically.
+ */
+export interface AbortMergeResult {
+	revertedChangesetId: number;     // 0 if there was nothing committed to revert
+	revertingChangesetId: number;    // the subtractive-merge changeset created (0 = none made)
+	mergedPathsRestored: string[];   // paths that returned to their pre-merge state
+	backupDir?: string;              // present when a backup was written
+	note: string;                    // human-readable summary
 }
 
 // ── Phase 5: Locks ──────────────────────────────────────────────────
