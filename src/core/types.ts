@@ -30,6 +30,11 @@ export type DataType = components['schemas']['DataType'];
  *   - 'mergedAutoResolved' — file was an auto-resolved conflict.
  *   - 'mergedClean'        — file was touched by the merge but cm doesn't
  *                             list it in status (the F6 invisibility case).
+ *
+ * `fromMerge` reflects the `True|False Merge from <N>` / `False NO_MERGES`
+ * suffix that `cm status --machinereadable` appends to every line. True
+ * means cm thinks this change came from a merge; `mergeContext` carries
+ * the changeset reference when available (e.g. "Merge from 122"). F3 fix.
  */
 export interface NormalizedChange {
 	path: string;
@@ -39,6 +44,8 @@ export interface NormalizedChange {
 	revisionGuid?: string;
 	oldRevisionId?: number;
 	mergeOrigin?: 'mergedAutoResolved' | 'mergedClean';
+	fromMerge?: boolean;
+	mergeContext?: string;
 }
 
 /**

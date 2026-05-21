@@ -909,8 +909,15 @@ export class CliBackend implements PlasticBackend {
 		// Note: `cm history` does NOT support {type} — only {date}, {changesetid},
 		// {branch}, {comment}, {owner}, {id}, {repository}, {server}, etc.
 		// {comment} is placed last so comments containing '#' don't corrupt parsing.
+		//
+		// F10 fix: pass `--moveddeleted` so cm includes move and delete revisions
+		// in the result. Without it, history for a file that was renamed at any
+		// point silently truncates at the rename — and revisions on sibling
+		// feature branches that touch the file via a move/delete operation are
+		// invisible (the 2026-05-21 EnemyAIController.cs report).
 		const result = await this._execCm([
-			'history', path, '--format={changesetid}#{branch}#{owner}#{date}#{comment}',
+			'history', path, '--moveddeleted',
+			'--format={changesetid}#{branch}#{owner}#{date}#{comment}',
 		]);
 		if (result.exitCode !== 0) {
 			throw new Error(`cm history failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
@@ -1443,15 +1450,37 @@ function parseStatusLine(line: string, scopedRoot?: string): NormalizedChange | 
 		}
 		rest = rest.substring(3);
 	}
-	const lastSpace = rest.lastIndexOf(' ');
-	if (lastSpace < 0) return undefined;
 
-	const beforeMerge = rest.substring(0, lastSpace);
-	const secondLastSpace = beforeMerge.lastIndexOf(' ');
-	if (secondLastSpace < 0) return undefined;
+	// F3 fix: cm --machinereadable status appends a multi-token merge-state
+	// suffix that the prior parser mis-split into the path. Two shapes
+	// occur (cm 11.x):
+	//   <path> <True|False> NO_MERGES
+	//   <path> <True|False> Merge from <N>
+	// Peel the suffix from the right with a regex so the path keeps any
+	// internal spaces (which matter for the two-path 'moved' format).
+	let fromMerge: boolean | undefined;
+	let mergeContext: string | undefined;
+	let isDirStr: string;
+	let filePath: string;
 
-	const isDirStr = beforeMerge.substring(secondLastSpace + 1);
-	let filePath = beforeMerge.substring(0, secondLastSpace);
+	const canonicalSuffix = rest.match(/^(.*) (True|False) (NO_MERGES|Merge from \d+)$/);
+	if (canonicalSuffix) {
+		filePath = canonicalSuffix[1];
+		isDirStr = canonicalSuffix[2];
+		const mergeToken = canonicalSuffix[3];
+		fromMerge = mergeToken !== 'NO_MERGES';
+		if (fromMerge) mergeContext = mergeToken;
+	} else {
+		// Fallback: line didn't match the canonical suffix. Use the old
+		// two-trailing-token heuristic for resilience against cm version drift.
+		const lastSpace = rest.lastIndexOf(' ');
+		if (lastSpace < 0) return undefined;
+		const beforeMerge = rest.substring(0, lastSpace);
+		const secondLastSpace = beforeMerge.lastIndexOf(' ');
+		if (secondLastSpace < 0) return undefined;
+		isDirStr = beforeMerge.substring(secondLastSpace + 1);
+		filePath = beforeMerge.substring(0, secondLastSpace);
+	}
 	if (!filePath) return undefined;
 
 	// For moved files, filePath contains both old and new absolute paths joined by a space.
@@ -1496,6 +1525,8 @@ function parseStatusLine(line: string, scopedRoot?: string): NormalizedChange | 
 		changeType: effectiveType,
 		dataType: isDirStr === 'True' ? 'Directory' : 'File',
 		sourcePath,
+		...(fromMerge !== undefined ? { fromMerge } : {}),
+		...(mergeContext ? { mergeContext } : {}),
 	};
 }
 

@@ -49,6 +49,39 @@ describe('file history and blame (integration)', () => {
 				expect(entry.type).toBe('changed');
 			}
 		});
+
+		// F10 regression guard — getFileHistory passes --moveddeleted so cm
+		// includes move/delete revisions in the result. Pre-C4 cm omitted
+		// these by default, which silently hid feature-branch revisions when
+		// the file's history included a rename.
+		it('F10 — includes revisions from sibling branches that touched the file', async () => {
+			// Create a scratch branch off /main, commit a modification to anchor
+			// from that branch, then verify the branch's revision shows up in
+			// history alongside /main's revisions.
+			const branchName = `bpscm-c4-history-${Date.now().toString(36)}`;
+			const branchSpec = `br:/main/${branchName}`;
+
+			try {
+				const createResult = await fx.rawCm(['branch', 'create', `/main/${branchName}`]);
+				expect(createResult.exitCode).toBe(0);
+
+				// Switch to the new branch, modify anchor, commit there.
+				await fx.rawCm(['switch', branchSpec]);
+				const fs = await import('fs/promises');
+				const { join } = await import('path');
+				await fs.writeFile(join(fx.workspaceRoot, fx.anchorPath), 'F10 branch modification\n');
+				await fx.backend.checkin([fx.anchorPath], 'F10: branch commit on anchor');
+
+				// Pull history — the branch must appear among the entries.
+				const history = await fx.backend.getFileHistory(fx.anchorPath);
+				const branchEntries = history.filter(h => h.branch.includes(branchName));
+				expect(branchEntries.length).toBeGreaterThan(0);
+			} finally {
+				// Always switch back to /main and delete the scratch branch + its changeset.
+				await fx.rawCm(['switch', 'br:/main']).catch(() => { /* best-effort */ });
+				await fx.rawCm(['branch', 'delete', branchSpec, '--delete-changesets']).catch(() => { /* best-effort */ });
+			}
+		});
 	});
 
 	// ── getBlame ───────────────────────────────────────────────────────

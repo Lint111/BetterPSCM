@@ -91,6 +91,62 @@ describe('CLI output parsing edge cases', () => {
 			expect(result.changes).toHaveLength(1);
 			expect(result.changes[0].path).toContain('#');
 		});
+
+		// F3 regression guard — cm 11.x emits a multi-token merge-state suffix
+		// that the v0.4.x parser mis-split into the path field. These tests
+		// lock the canonical-suffix peel.
+		describe('F3 — merge-state suffix peel', () => {
+			it('handles NO_MERGES suffix without leaving artifacts in path', async () => {
+				mockExecCm.mockResolvedValue({
+					stdout: 'CH /src/foo.cs False NO_MERGES\n',
+					stderr: '', exitCode: 0,
+				});
+				const result = await backend.getStatus(true);
+				expect(result.changes).toHaveLength(1);
+				expect(result.changes[0].path).toBe('/src/foo.cs');
+				expect(result.changes[0].fromMerge).toBe(false);
+				expect(result.changes[0].mergeContext).toBeUndefined();
+			});
+
+			it('handles "Merge from N" suffix without leaving artifacts in path', async () => {
+				mockExecCm.mockResolvedValue({
+					stdout: 'CO /src/anchor.txt False Merge from 122\n',
+					stderr: '', exitCode: 0,
+				});
+				const result = await backend.getStatus(true);
+				expect(result.changes).toHaveLength(1);
+				// The canonical bug: pre-F3 this returned "/src/anchor.txt False Merge".
+				expect(result.changes[0].path).toBe('/src/anchor.txt');
+				expect(result.changes[0].fromMerge).toBe(true);
+				expect(result.changes[0].mergeContext).toBe('Merge from 122');
+			});
+
+			it('handles directory entries (True isDir) with "Merge from N" suffix', async () => {
+				mockExecCm.mockResolvedValue({
+					stdout: 'CP /src/dir True Merge from 88\n',
+					stderr: '', exitCode: 0,
+				});
+				const result = await backend.getStatus(true);
+				expect(result.changes).toHaveLength(1);
+				expect(result.changes[0].path).toBe('/src/dir');
+				expect(result.changes[0].dataType).toBe('Directory');
+				expect(result.changes[0].fromMerge).toBe(true);
+				expect(result.changes[0].mergeContext).toBe('Merge from 88');
+			});
+
+			it('falls back to two-token heuristic on unrecognized suffix shapes', async () => {
+				// Earlier cm versions or odd configurations might emit a different
+				// suffix. The fallback path must still extract a usable path.
+				mockExecCm.mockResolvedValue({
+					stdout: 'CH /src/foo.cs False NO_MERGE\n',  // singular NO_MERGE, pre-11 form
+					stderr: '', exitCode: 0,
+				});
+				const result = await backend.getStatus(true);
+				expect(result.changes).toHaveLength(1);
+				// Path doesn't have to be perfect under fallback — just usable.
+				expect(result.changes[0].path).toContain('/src/foo.cs');
+			});
+		});
 	});
 
 	describe('diff parsing — edge cases', () => {
