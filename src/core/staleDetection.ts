@@ -29,6 +29,23 @@ export function hashFile(filePath: string): Promise<string> {
 	});
 }
 
+/** Options for `isFileStale`. */
+export interface IsFileStaleOptions {
+	/**
+	 * When true, await the temp-file cleanup before resolving. Default is
+	 * false — production callers don't need the unlink to finish before they
+	 * get their boolean answer, so the fire-and-forget unlink keeps them
+	 * fast.
+	 *
+	 * Tests that need to observe the file system state immediately after
+	 * `isFileStale` returns must pass `awaitCleanup: true` to avoid racing
+	 * the OS unlink syscall. Under heavy parallel load (e.g. the full vitest
+	 * suite) a single event-loop tick is sometimes not enough for the
+	 * fire-and-forget unlink to complete.
+	 */
+	awaitCleanup?: boolean;
+}
+
 /**
  * Check if a file is stale by comparing its SHA-256 hash against
  * the base revision fetched via `cm cat` (streamed to temp file for raw bytes).
@@ -46,6 +63,7 @@ export async function isFileStale(
 	filePath: string,
 	wsRoot: string,
 	ctx?: PlasticContext,
+	options?: IsFileStaleOptions,
 ): Promise<boolean> {
 	try {
 		const absPath = join(wsRoot, filePath);
@@ -60,7 +78,16 @@ export async function isFileStale(
 			]);
 			return workHash === baseHash;
 		} finally {
-			unlink(baseTempPath).catch(() => {});
+			// Default: fire-and-forget so callers don't pay the syscall latency.
+			// `awaitCleanup: true` makes the cleanup observable from the caller
+			// — used by tests that need to assert the file is gone, and any
+			// future caller that wants the temp file's slot reclaimed before
+			// continuing (e.g. tight loops doing many checks back-to-back).
+			if (options?.awaitCleanup) {
+				await unlink(baseTempPath).catch(() => {});
+			} else {
+				unlink(baseTempPath).catch(() => {});
+			}
 		}
 	} catch (err) {
 		log(`[isFileStale] "${filePath}" → assuming changed after error: ${err instanceof Error ? err.message : String(err)}`);

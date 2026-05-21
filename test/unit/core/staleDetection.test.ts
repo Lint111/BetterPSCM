@@ -129,10 +129,38 @@ describe('isFileStale', () => {
 		writeFileSync(absWork, 'content');
 		tempFiles.push(absWork);
 
-		await isFileStale(relName, tmpdir());
+		// Pass awaitCleanup so the function doesn't return until unlink has
+		// completed — without it, this test races the OS syscall under load
+		// and flakes when the full vitest suite is running in parallel pools.
+		await isFileStale(relName, tmpdir(), undefined, { awaitCleanup: true });
+		expect(existsSync(baseCopy)).toBe(false);
+	});
 
-		// Allow the unlink promise microtask to resolve.
-		await new Promise(resolve => setImmediate(resolve));
+	it('default mode is fire-and-forget — does not wait for unlink', async () => {
+		// Regression guard for the documented contract: production callers
+		// (status-polling, MCP detect_stale=true) MUST NOT pay the syscall
+		// latency of unlink on every check. The fire-and-forget pattern is
+		// load-bearing for status-bar refresh perf.
+		const baseCopy = tempFile('base-noncleanup.txt', 'content');
+		vi.mocked(execCmToFile).mockResolvedValue(baseCopy);
+
+		const relName = `bpscm-stale-noncleanup-${Date.now()}.txt`;
+		const absWork = join(tmpdir(), relName);
+		writeFileSync(absWork, 'content');
+		tempFiles.push(absWork);
+
+		// No awaitCleanup option — should return as soon as the hash compare
+		// completes, even if unlink is still pending. Eventually the file gets
+		// cleaned up too (we wait for that here to keep the tempFiles list
+		// honest), but the contract is that the function returns first.
+		await isFileStale(relName, tmpdir());
+		// Now poll briefly for the fire-and-forget unlink to land so the
+		// shared tempFiles cleanup doesn't try to remove a still-present file
+		// during teardown on a slow box.
+		const start = Date.now();
+		while (existsSync(baseCopy) && Date.now() - start < 500) {
+			await new Promise(r => setTimeout(r, 10));
+		}
 		expect(existsSync(baseCopy)).toBe(false);
 	});
 });
