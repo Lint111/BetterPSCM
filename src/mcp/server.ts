@@ -24,6 +24,7 @@ import { InMemoryStagingStore } from '../core/stagingStore';
 import { BULK_OPERATION_THRESHOLD } from '../core/safety';
 import { isFileStale } from '../core/staleDetection';
 import { executeDestructiveRevert, AuditLogger, buildMergeUnityReimportWarning } from '../core/destructiveOps';
+import { findProtectedPathViolations } from '../util/protectedPaths';
 import { createPlasticContext, PlasticContext } from '../core/context';
 import { resolveConfig } from '../util/configResolver';
 import { initDetectedConfig } from '../util/config';
@@ -630,7 +631,12 @@ Notes:
     auto-injected by the in-wrapper guard; callers do not need to pass them.
   - Do NOT shell out to "cm.exe merge" directly from Bash — it spawns Plastic's configured
     mergetool on unresolvable conflicts and stalls the session. The C1 Bash hook blocks
-    these calls; this MCP tool is the headless-safe entry point.`,
+    these calls; this MCP tool is the headless-safe entry point.
+  - protectedPaths (F13): glob patterns that the caller wants to defend against accidental
+    deletion. Before the merge executes, the wrapper runs a preview and checks any deletion
+    entries (APPLY|DEL lines) against the patterns. The protectedPathsAction switch decides
+    whether a hit warns (default) or aborts. DA-style use case: pass ["docs/**"] to be
+    notified if a merge would re-de-track the project's documentation tree.`,
 		inputSchema: z.object({
 			sourceBranch: z.string().describe('Source branch name'),
 			targetBranch: z.string().describe('Target branch name'),
@@ -638,22 +644,51 @@ Notes:
 			preview: z.boolean().optional().describe('Only preview, do not execute (default: false)'),
 			mergeStrategy: z.enum(['threeWayAuto', 'keepSource', 'keepDestination', 'manual']).optional()
 				.describe('Auto-resolution policy (default: threeWayAuto). Ignored when preview=true.'),
+			protectedPaths: z.array(z.string()).optional()
+				.describe('Glob patterns. If the merge would delete a matching path, warn or abort per protectedPathsAction.'),
+			protectedPathsAction: z.enum(['warn', 'abort']).optional()
+				.describe('Behavior when a protectedPaths glob hits a deletion: "warn" (default) attaches a violation list to the response; "abort" refuses to execute and returns the violation list with changesetId=0.'),
 		}),
 	},
-	async ({ sourceBranch, targetBranch, comment, preview, mergeStrategy }) => {
+	async ({ sourceBranch, targetBranch, comment, preview, mergeStrategy, protectedPaths, protectedPathsAction }) => {
 		return withMcpLock(async () => {
 			try {
 				if (preview) {
 					const report = await backend().checkMergeAllowed(sourceBranch, targetBranch);
 					return jsonResult(report);
 				}
+
+				// F13: protectedPaths preview-check. When the caller provided
+				// patterns, run preview first and refuse the merge if any
+				// deletion would hit a protected path AND the action is 'abort'.
+				// In 'warn' mode (default), the violations are attached to the
+				// response after the merge runs so the caller can still see them.
+				let protectedPathsViolations: string[] | undefined;
+				if (protectedPaths && protectedPaths.length > 0) {
+					const previewReport = await backend().checkMergeAllowed(sourceBranch, targetBranch);
+					protectedPathsViolations = findProtectedPathViolations(previewReport, protectedPaths);
+					if (protectedPathsViolations.length > 0 && protectedPathsAction === 'abort') {
+						return jsonResult({
+							changesetId: 0,
+							conflicts: [],
+							autoResolved: [],
+							mergedPaths: [],
+							protectedPathsViolations,
+							aborted: true,
+							abortReason: `Merge would delete ${protectedPathsViolations.length} path(s) matching protectedPaths globs. Aborted per protectedPathsAction='abort'.`,
+						});
+					}
+				}
+
 				const result = await backend().executeMerge(sourceBranch, targetBranch, comment, mergeStrategy);
 				// F7: Unity-reimport warning when the merge touched .cs/.shader/etc
 				// or more than the bulk threshold of files. Same wording as clean_stale.
 				const unityReimportWarning = buildMergeUnityReimportWarning(result.mergedPaths);
-				const response = unityReimportWarning
-					? { ...result, unityReimportWarning }
-					: result;
+				const response: Record<string, unknown> = { ...result };
+				if (unityReimportWarning) response.unityReimportWarning = unityReimportWarning;
+				if (protectedPathsViolations && protectedPathsViolations.length > 0) {
+					response.protectedPathsViolations = protectedPathsViolations;
+				}
 				return jsonResult(response);
 			} catch (err) {
 				return errorResult(err instanceof Error ? err.message : String(err));
@@ -661,6 +696,7 @@ Notes:
 		});
 	},
 );
+
 
 // 12a–c. C3 — Conflict surface (F6 + F9)
 
