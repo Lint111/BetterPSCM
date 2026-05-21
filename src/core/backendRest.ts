@@ -6,7 +6,7 @@ import type {
 	ChangesetDiffItem, UpdateResult, CodeReviewInfo, ReviewCommentInfo,
 	ReviewerInfo, CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
-	MergeReport, MergeResult, MergeLink,
+	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeConflictInfo,
 	LockRuleInfo, LockInfo,
 } from './types';
 import type { CheckInRequest } from './types';
@@ -622,15 +622,37 @@ export class RestBackend implements PlasticBackend {
 
 		if (error) throw error;
 		const d = data as any;
+		// REST returns minimal info per conflict — map what we have to MergeConflictInfo.
+		// The CLI backend's parser populates richer fields (cs:N for src/dst/base);
+		// REST loses that detail and we fall back to empty revspec strings.
+		const conflicts: MergeConflictInfo[] = (d?.conflicts ?? []).map((c: any, idx: number) => ({
+			path: c?.path ?? String(c),
+			conflictIndex: idx,
+			srcRevSpec: c?.srcRev ?? '',
+			dstRevSpec: c?.dstRev ?? '',
+			baseRevSpec: c?.baseRev ?? undefined,
+			resolution: 'unresolved' as const,
+		}));
 		return {
 			canMerge: d?.isAllowed ?? false,
-			conflicts: (d?.conflicts ?? []).map((c: any) => c?.path ?? String(c)),
-			changes: d?.changesCount ?? 0,
+			conflicts,
+			sourceOnlyChanges: [],   // REST API doesn't expose individual src changes
+			directoryOps: [],
+			changesetsToMerge: d?.changesCount ?? 0,
 			message: d?.message ?? undefined,
 		};
 	}
 
-	async executeMerge(sourceBranch: string, targetBranch: string, comment?: string): Promise<MergeResult> {
+	async executeMerge(
+		sourceBranch: string,
+		targetBranch: string,
+		comment?: string,
+		_strategy?: MergeStrategy,
+	): Promise<MergeResult> {
+		// REST API doesn't expose a strategy knob — Unity Cloud's mergeto endpoint
+		// performs an auto-resolution server-side. `_strategy` is accepted for
+		// interface parity with the CLI backend but ignored. Callers needing
+		// strategy control should route through the CLI backend.
 		const client = getClient();
 		const orgName = getOrgName();
 		const repoName = getRepoName();
@@ -649,9 +671,19 @@ export class RestBackend implements PlasticBackend {
 
 		if (error) throw error;
 		const d = data as any;
+		const conflicts: MergeConflictInfo[] = (d?.conflicts ?? []).map((c: any, idx: number) => ({
+			path: c?.path ?? String(c),
+			conflictIndex: idx,
+			srcRevSpec: c?.srcRev ?? '',
+			dstRevSpec: c?.dstRev ?? '',
+			baseRevSpec: c?.baseRev ?? undefined,
+			resolution: 'unresolved' as const,
+		}));
 		return {
 			changesetId: d?.changesetId ?? 0,
-			conflicts: (d?.conflicts ?? []).map((c: any) => c?.path ?? String(c)),
+			conflicts,
+			autoResolved: [],   // REST API doesn't distinguish; treat all reported conflicts as unresolved
+			mergedPaths: (d?.mergedFiles ?? d?.affectedFiles ?? []).map((f: any) => f?.path ?? String(f)),
 		};
 	}
 	// Phase 6 — Undo checkout (REST API doesn't support this, delegate to CLI)

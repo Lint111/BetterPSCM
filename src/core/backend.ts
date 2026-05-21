@@ -4,7 +4,7 @@ import type {
 	UpdateResult, CodeReviewInfo, ReviewCommentInfo, ReviewerInfo,
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
-	MergeReport, MergeResult, MergeLink,
+	MergeReport, MergeResult, MergeLink, MergeStrategy,
 	LockRuleInfo, LockInfo,
 } from './types';
 
@@ -118,10 +118,29 @@ export interface PlasticBackend {
 
 	// ── Merges ───────────────────────────────────────────────────────
 
-	/** Preview a merge to check for conflicts without executing it. */
+	/**
+	 * Preview a merge to check for conflicts without executing it.
+	 * Returns structured `MergeReport`; never returns help-text fragments as
+	 * conflicts (F1 regression guard — see docs/plans/2026-05-21-mcp-merge-fixes.md).
+	 */
 	checkMergeAllowed(sourceBranch: string, targetBranch: string): Promise<MergeReport>;
-	/** Execute a merge from source to target branch. */
-	executeMerge(sourceBranch: string, targetBranch: string, comment?: string): Promise<MergeResult>;
+	/**
+	 * Execute a merge from source to target branch.
+	 *
+	 * `strategy` selects how auto-resolvable conflicts are handled:
+	 *   - 'threeWayAuto' (default) — Plastic's standard 3-way text merge.
+	 *   - 'keepSource' / 'keepDestination' — take that side wholesale.
+	 *   - 'manual' — do not auto-resolve; return conflicts for caller to handle
+	 *     via the C3 conflict surface (bpscm_resolve_conflict).
+	 *
+	 * Surfaces every conflict regardless of strategy (F2 regression guard).
+	 */
+	executeMerge(
+		sourceBranch: string,
+		targetBranch: string,
+		comment?: string,
+		strategy?: MergeStrategy,
+	): Promise<MergeResult>;
 
 	// ── Locks ────────────────────────────────────────────────────────
 

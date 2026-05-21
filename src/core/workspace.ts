@@ -16,7 +16,7 @@ import type {
 	UpdateResult, CodeReviewInfo, ReviewCommentInfo,
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
-	MergeReport, MergeResult, MergeLink,
+	MergeReport, MergeResult, MergeLink, MergeStrategy,
 	LockRuleInfo,
 } from './types';
 
@@ -204,8 +204,13 @@ export async function checkMergeAllowed(sourceBranch: string, targetBranch: stri
 	return getBackend().checkMergeAllowed(sourceBranch, targetBranch);
 }
 
-export async function executeMerge(sourceBranch: string, targetBranch: string, comment?: string): Promise<MergeResult> {
-	const result = await getBackend().executeMerge(sourceBranch, targetBranch, comment);
+export async function executeMerge(
+	sourceBranch: string,
+	targetBranch: string,
+	comment?: string,
+	strategy?: MergeStrategy,
+): Promise<MergeResult> {
+	const result = await getBackend().executeMerge(sourceBranch, targetBranch, comment, strategy);
 	branchCache.clear();
 	branchListCache.clear();
 	return result;

@@ -34,10 +34,12 @@ import type {
 	MergeReport,
 	MergeResult,
 	MergeLink,
+	MergeStrategy,
 	LockRuleInfo,
 	LockInfo,
 } from './types';
 import { NotSupportedError } from './types';
+import { parseMergePreview, parseMergeExecute, MergeParseError } from './mergeParser';
 
 const CM_CHANGE_TYPE_MAP: Record<string, StatusChangeType> = {
 	PR: 'private',
@@ -895,20 +897,35 @@ export class CliBackend implements PlasticBackend {
 	}
 
 	// Phase 5 — Merges
+	//
+	// Both checkMergeAllowed (preview) and executeMerge (execute) route their
+	// raw cm output through `mergeParser`. This is the F1+F2 fix:
+	//   - F1: parseMergePreview throws MergeParseError on usage banners, so
+	//     a fictional flag like `--preview` can no longer return help text
+	//     dressed up as conflicts.
+	//   - F2: parseMergeExecute surfaces EVERY FILE_CONFLICT regardless of
+	//     exit code, and populates mergedPaths from DO_* events so callers
+	//     can see destination-bias auto-resolved files that `cm status` hides.
+	//
+	// The headless guard (C1) further injects --machinereadable,
+	// --fieldseparator, --endlineseparator on every merge invocation, so
+	// callers don't have to pass them explicitly.
+
 	async checkMergeAllowed(sourceBranch: string, targetBranch: string): Promise<MergeReport> {
-		const result = await this._execCm([
-			'merge', sourceBranch, '--to=' + targetBranch, '--preview',
-		]);
-		const output = result.stdout + '\n' + result.stderr;
-		const conflicts = output.split(/\r?\n/)
-			.filter(l => l.toLowerCase().includes('conflict'))
-			.map(l => l.trim());
-		return {
-			canMerge: result.exitCode === 0 && conflicts.length === 0,
-			conflicts,
-			changes: output.split(/\r?\n/).filter(l => l.trim().length > 0).length,
-			message: result.exitCode !== 0 ? output.trim() : undefined,
-		};
+		// Plastic's real preview command is `cm merge <src> --to=<dst>` WITHOUT
+		// `--merge`. Without `--merge` the engine dry-runs and lists APPLY /
+		// FILE_SRC / FILE_CONFLICT events without touching the workspace.
+		const args = ['merge', sourceBranch, '--to=' + targetBranch];
+		const result = await this._execCm(args);
+		try {
+			return parseMergePreview(result.stdout, result.stderr, result.exitCode);
+		} catch (err) {
+			if (err instanceof MergeParseError) {
+				log(`[checkMergeAllowed] parser rejected output: ${err.message}`);
+				throw new Error(`cm merge preview failed: ${err.message}. Raw output (first 500): ${err.rawOutput.slice(0, 500)}`);
+			}
+			throw err;
+		}
 	}
 
 	// Phase 5 — Locks (lock rules require REST API)
@@ -918,26 +935,92 @@ export class CliBackend implements PlasticBackend {
 	async deleteLockRulesForRepo(): Promise<void> { throw new NotSupportedError('deleteLockRulesForRepo', this.name); }
 	async releaseLocks(): Promise<void> { throw new NotSupportedError('releaseLocks', this.name); }
 
-	async executeMerge(sourceBranch: string, targetBranch: string, comment?: string): Promise<MergeResult> {
-		const args = ['merge', sourceBranch, '--to=' + targetBranch];
-		if (comment) args.push(`-c=${comment}`);
-		const result = await this._execCm(args);
-		if (result.exitCode !== 0) {
-			const output = result.stderr || result.stdout;
-			const conflicts = output.split(/\r?\n/)
-				.filter(l => l.toLowerCase().includes('conflict'))
-				.map(l => l.trim());
-			if (conflicts.length > 0) {
-				return { changesetId: 0, conflicts };
+	async executeMerge(
+		sourceBranch: string,
+		targetBranch: string,
+		comment?: string,
+		strategy: MergeStrategy = 'threeWayAuto',
+	): Promise<MergeResult> {
+		// Preview-first guard: refuse to execute conflicting merges under any
+		// strategy that doesn't EXPLICITLY tell cm how to resolve text conflicts.
+		//
+		// Why this is mandatory:
+		//   Plastic's `cm merge` ALWAYS launches the configured mergetool (the
+		//   one registered in ~/AppData/Local/plastic4/client.conf — typically
+		//   `plastic xmerge`) when it can't auto-resolve a file. `--nointeractiveresolution`
+		//   only blocks cm's OWN in-process prompts; it does NOT block the
+		//   externally-registered mergetool from launching as a child process.
+		//   We have no portable way to suppress that launch headlessly.
+		//
+		//   The 2026-05-21 user report on Screenshot_101 showed mergetool windows
+		//   accumulating in the taskbar after C2 integration tests ran with
+		//   strategy='threeWayAuto'. cm itself returned exit 0 and our tests
+		//   passed, but the mergetool spawned as an orphan process the user had
+		//   to dismiss by hand.
+		//
+		// Safe strategies (no preview needed):
+		//   - keepSource     → --keepsource    : cm takes src wholesale, no mergetool.
+		//   - keepDestination → --keepdestination : cm takes dst wholesale, no mergetool.
+		//
+		// Strategies that route through preview-first:
+		//   - threeWayAuto / manual : run checkMergeAllowed, return conflicts if
+		//                              any exist, only execute when preview is clean.
+		const needsPreflightConflictCheck = strategy === 'manual' || strategy === 'threeWayAuto';
+		if (needsPreflightConflictCheck) {
+			const preview = await this.checkMergeAllowed(sourceBranch, targetBranch);
+			if (preview.conflicts.length > 0) {
+				return {
+					changesetId: 0,
+					conflicts: preview.conflicts,
+					autoResolved: [],
+					mergedPaths: [],
+				};
 			}
-			throw new Error(`cm merge failed (exit ${result.exitCode}): ${output}`);
+			// No conflicts — fall through and execute the merge cleanly.
 		}
-		// Try to parse the new changeset ID from output
-		const csMatch = result.stdout.match(/changeset\s+(\d+)/i);
-		return {
-			changesetId: csMatch ? parseInt(csMatch[1], 10) : 0,
-			conflicts: [],
-		};
+
+		const args = ['merge', sourceBranch, '--to=' + targetBranch, '--merge'];
+		if (comment) args.push(`-c=${comment}`);
+
+		// Map strategy to Plastic's conflict-resolution flags.
+		//
+		// IMPORTANT: --automaticresolution=<conflict-types> is for DIRECTORY
+		// conflicts only — passing 'src' there to resolve text-file conflicts
+		// is what made the v0.4.x code hang. The correct flags for text
+		// conflicts are --keepsource and --keepdestination.
+		switch (strategy) {
+			case 'keepSource':
+				args.push('--keepsource');
+				break;
+			case 'keepDestination':
+				args.push('--keepdestination');
+				break;
+			case 'threeWayAuto':
+				// Plastic's default — attempt 3-way text merge. If the merge
+				// can't be cleanly resolved, --nointeractiveresolution (injected
+				// by the C1 guard) forces cm to surface the conflict and exit
+				// rather than open the mergetool. Note that text conflicts
+				// where the 3-way algorithm succeeds will still resolve cleanly.
+				break;
+			case 'manual':
+				// Unreachable after the early-return above, but kept for
+				// exhaustiveness. The early-return prevents the hang.
+				break;
+		}
+
+		const result = await this._execCm(args);
+		let mergeResult;
+		try {
+			mergeResult = parseMergeExecute(result.stdout, result.stderr, result.exitCode, strategy);
+		} catch (err) {
+			if (err instanceof MergeParseError) {
+				log(`[executeMerge] parser rejected output: ${err.message}`);
+				throw new Error(`cm merge failed: ${err.message}. Raw output (first 500): ${err.rawOutput.slice(0, 500)}`);
+			}
+			throw err;
+		}
+
+		return mergeResult;
 	}
 }
 

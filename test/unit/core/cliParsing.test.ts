@@ -371,20 +371,31 @@ describe('CLI output parsing edge cases', () => {
 	});
 
 	describe('merge', () => {
-		it('checkMergeAllowed detects conflicts', async () => {
+		// These tests assert against the C2 machine-readable contract (FILE_CONFLICT
+		// lines), not the pre-C2 substring-grep heuristic that confused help-text
+		// fragments for conflicts. See test/unit/core/mergeParser.test.ts and
+		// mergeBackend.test.ts for the deeper coverage; the cases here are an
+		// integration-style sanity check that cliParsing's mock pattern reaches
+		// the new code path.
+
+		it('checkMergeAllowed detects conflicts from FILE_CONFLICT lines', async () => {
 			mockExecCm.mockResolvedValue({
-				stdout: 'Conflict in /src/foo.ts\nConflict in /src/bar.ts\n',
-				stderr: '', exitCode: 1,
+				stdout: [
+					'FILE_CONFLICT|/src/foo.ts|10|20|30|1\\n',
+					'FILE_CONFLICT|/src/bar.ts|11|21|31|2\\n',
+				].join('\n'),
+				stderr: '', exitCode: 0,
 			});
 
 			const report = await backend.checkMergeAllowed('/main/feature', '/main');
 			expect(report.canMerge).toBe(false);
 			expect(report.conflicts).toHaveLength(2);
+			expect(report.conflicts.map(c => c.path)).toEqual(['/src/foo.ts', '/src/bar.ts']);
 		});
 
 		it('executeMerge extracts changeset ID from output', async () => {
 			mockExecCm.mockResolvedValue({
-				stdout: 'Merge complete. Created changeset 99',
+				stdout: 'Merge complete. Created changeset cs:99',
 				stderr: '', exitCode: 0,
 			});
 
@@ -393,14 +404,18 @@ describe('CLI output parsing edge cases', () => {
 			expect(result.conflicts).toHaveLength(0);
 		});
 
-		it('executeMerge returns conflicts on failure', async () => {
+		it('executeMerge surfaces FILE_CONFLICT lines even on cm exit 0 (F2 fix)', async () => {
+			// Pre-C2 returned `conflicts: []` here because cm exited 0 (auto-resolved)
+			// and the substring grep only ran on non-zero exits. Post-C2 the
+			// parser walks every line regardless of exit code.
 			mockExecCm.mockResolvedValue({
-				stdout: '', stderr: 'CONFLICT in /src/foo.ts', exitCode: 1,
+				stdout: 'FILE_CONFLICT|/src/foo.ts|10|20|30|1\\n',
+				stderr: '', exitCode: 0,
 			});
 
 			const result = await backend.executeMerge('/main/feature', '/main');
-			expect(result.conflicts).toHaveLength(1);
-			expect(result.changesetId).toBe(0);
+			// One conflict, surfaced. Pre-C2 this was {changesetId:0, conflicts:[]}.
+			expect(result.conflicts.length + result.autoResolved.length).toBe(1);
 		});
 	});
 });

@@ -1,0 +1,263 @@
+/**
+ * Tests for CliBackend.checkMergeAllowed and CliBackend.executeMerge.
+ *
+ * These mock `_execCm` (the private wrapper around execCm/execCmWithContext)
+ * via the standard module-level mock pattern used elsewhere in this suite.
+ * They drive the new merge code path with canned `cm merge --machinereadable`
+ * output to verify F1+F2 behavior without spinning up a real workspace.
+ *
+ * The companion fixture-based parser tests (`mergeParser.test.ts`) lock the
+ * parser contract; these tests lock the BACKEND contract: argv shape, error
+ * surfacing, and strategy → --automaticresolution mapping.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../../../src/core/cmCli', () => ({
+	execCm: vi.fn(),
+	execCmToFile: vi.fn(),
+	execCmWithContext: vi.fn(),
+	execCmToFileWithContext: vi.fn(),
+	getCmWorkspaceRoot: vi.fn(() => undefined),
+}));
+
+import { CliBackend } from '../../../src/core/backendCli';
+import { execCm } from '../../../src/core/cmCli';
+
+const mockExecCm = vi.mocked(execCm);
+
+describe('CliBackend.checkMergeAllowed', () => {
+	let backend: CliBackend;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		backend = new CliBackend();
+	});
+
+	it('invokes `cm merge <src> --to=<dst>` WITHOUT --merge (preview form)', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: 'APPLY|ADD|/foo.txt\\n',
+			stderr: '',
+			exitCode: 0,
+		});
+
+		await backend.checkMergeAllowed('br:/main', 'br:/feat');
+
+		// Confirm the argv shape: ['merge', '<src>', '--to=<dst>'] — no --merge.
+		expect(mockExecCm).toHaveBeenCalled();
+		const argv = mockExecCm.mock.calls[0]![0];
+		expect(argv).toContain('merge');
+		expect(argv).toContain('br:/main');
+		expect(argv).toContain('--to=br:/feat');
+		expect(argv).not.toContain('--merge');
+		// And no fictional --preview flag (F1 root cause).
+		expect(argv).not.toContain('--preview');
+	});
+
+	it('returns canMerge=true for a clean preview', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: 'APPLY|ADD|/foo.txt\\n',
+			stderr: '',
+			exitCode: 0,
+		});
+
+		const report = await backend.checkMergeAllowed('br:/main', 'br:/feat');
+		expect(report.canMerge).toBe(true);
+		expect(report.conflicts).toHaveLength(0);
+	});
+
+	it('returns structured conflicts when FILE_CONFLICT is present', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: 'FILE_CONFLICT|/path/foo.cs|10|20|30|5\\n',
+			stderr: '',
+			exitCode: 0,
+		});
+
+		const report = await backend.checkMergeAllowed('br:/main', 'br:/feat');
+		expect(report.canMerge).toBe(false);
+		expect(report.conflicts).toHaveLength(1);
+		expect(report.conflicts[0]).toMatchObject({
+			path: '/path/foo.cs',
+			baseRevSpec: 'cs:10',
+			srcRevSpec: 'cs:20',
+			dstRevSpec: 'cs:30',
+			conflictIndex: 5,
+			resolution: 'unresolved',
+		});
+	});
+
+	it('throws (not returns help-text-as-conflicts) on usage-banner output (F1)', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: '',
+			stderr: 'merge: Unexpected option --preview\nUsage:\n    cm merge ...\n',
+			exitCode: 1,
+		});
+
+		await expect(backend.checkMergeAllowed('br:/main', 'br:/feat')).rejects.toThrow(/preview failed/);
+	});
+
+	it('does not return arbitrary garbage as conflicts when cm fails', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: 'random error blob\nwith conflict word in it but no real conflict line',
+			stderr: 'something went wrong',
+			exitCode: 2,
+		});
+
+		const report = await backend.checkMergeAllowed('br:/main', 'br:/feat');
+		// No FILE_CONFLICT line → no structured conflict — even though stdout contains the word "conflict".
+		expect(report.conflicts).toHaveLength(0);
+		// Should still surface a message field from the error.
+		expect(report.message).toBeTruthy();
+	});
+});
+
+describe('CliBackend.executeMerge', () => {
+	let backend: CliBackend;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		backend = new CliBackend();
+	});
+
+	it('invokes `cm merge <src> --to=<dst> --merge` for keepSource execute', async () => {
+		// keepSource skips the preview-first guard, so the first cm call IS the execute.
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+
+		await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+
+		const argv = mockExecCm.mock.calls[0]![0];
+		expect(argv).toContain('merge');
+		expect(argv).toContain('--merge');
+	});
+
+	it('threeWayAuto runs preview first, executes only if clean', async () => {
+		// First call: preview returns conflict → execute must NOT happen.
+		mockExecCm.mockResolvedValueOnce({
+			stdout: 'FILE_CONFLICT|/foo.cs|10|20|30|5\\n',
+			stderr: '', exitCode: 0,
+		});
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'threeWayAuto');
+		expect(mockExecCm).toHaveBeenCalledTimes(1);  // preview only
+		expect(result.changesetId).toBe(0);
+		expect(result.conflicts).toHaveLength(1);
+	});
+
+	it('threeWayAuto with clean preview proceeds to execute', async () => {
+		mockExecCm
+			.mockResolvedValueOnce({ stdout: 'APPLY|ADD|/new.txt\\n', stderr: '', exitCode: 0 })
+			.mockResolvedValueOnce({ stdout: 'DO_COPIED|c:\\ws\\new.txt\\n', stderr: '', exitCode: 0 });
+		await backend.executeMerge('br:/main', 'br:/feat', undefined, 'threeWayAuto');
+		expect(mockExecCm).toHaveBeenCalledTimes(2);
+		expect(mockExecCm.mock.calls[1]![0]).toContain('--merge');
+	});
+
+	it('maps strategy=keepSource → --keepsource flag (text-conflict resolution)', async () => {
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+		await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+		const argv = mockExecCm.mock.calls[0]![0];
+		expect(argv).toContain('--keepsource');
+		// Sanity: must NOT use --automaticresolution=src (that flag is for
+		// directory conflicts only and caused real hangs in C2 development).
+		expect(argv.find((a: string) => a.startsWith('--automaticresolution='))).toBeUndefined();
+	});
+
+	it('maps strategy=keepDestination → --keepdestination flag', async () => {
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+		await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepDestination');
+		const argv = mockExecCm.mock.calls[0]![0];
+		expect(argv).toContain('--keepdestination');
+	});
+
+	it('manual strategy runs preview first; refuses to execute when conflicts exist', async () => {
+		// First call: preview returns FILE_CONFLICT. Second call (execute) must NOT happen.
+		mockExecCm.mockResolvedValueOnce({
+			stdout: 'FILE_CONFLICT|/foo.cs|10|20|30|5\\n',
+			stderr: '', exitCode: 0,
+		});
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'manual');
+
+		expect(mockExecCm).toHaveBeenCalledTimes(1);  // preview only, no execute
+		expect(result.changesetId).toBe(0);
+		expect(result.conflicts).toHaveLength(1);
+		expect(result.conflicts[0].path).toBe('/foo.cs');
+	});
+
+	it('manual strategy proceeds with execute when preview is clean', async () => {
+		// First call: clean preview. Second call: real execute.
+		mockExecCm
+			.mockResolvedValueOnce({ stdout: 'APPLY|ADD|/new.txt\\n', stderr: '', exitCode: 0 })
+			.mockResolvedValueOnce({ stdout: 'DO_COPIED|c:\\ws\\new.txt\\n', stderr: '', exitCode: 0 });
+
+		await backend.executeMerge('br:/main', 'br:/feat', undefined, 'manual');
+		expect(mockExecCm).toHaveBeenCalledTimes(2);
+		// Second call is the real execute — must include --merge.
+		expect(mockExecCm.mock.calls[1]![0]).toContain('--merge');
+	});
+
+	it('default strategy threeWayAuto (clean preview) passes no resolution flag on execute', async () => {
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+		await backend.executeMerge('br:/main', 'br:/feat');
+		// Preview is call[0]; execute is call[1].
+		expect(mockExecCm.mock.calls.length).toBeGreaterThanOrEqual(2);
+		const executeArgv = mockExecCm.mock.calls[1]![0];
+		expect(executeArgv).not.toContain('--keepsource');
+		expect(executeArgv).not.toContain('--keepdestination');
+		expect(executeArgv.find((a: string) => a.startsWith('--automaticresolution='))).toBeUndefined();
+	});
+
+	it('includes the comment as -c=<msg> on the execute call', async () => {
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+		// keepSource skips preview → first (and only) call is the execute.
+		await backend.executeMerge('br:/main', 'br:/feat', 'my merge comment', 'keepSource');
+		const argv = mockExecCm.mock.calls[0]![0];
+		expect(argv).toContain('-c=my merge comment');
+	});
+
+	it('surfaces auto-resolved conflicts in result.autoResolved (F2, keepSource)', async () => {
+		// Real captured scenario from merge-to mode with --keepsource: cm
+		// emits FILE_CONFLICT + CHANGESET line. Pre-C2 the wrapper grepped
+		// stdout for the word "conflict" only on non-zero exits, so this
+		// silently returned conflicts:[]. Post-C2 the parser walks every
+		// FILE_CONFLICT regardless of exit code.
+		const stdout = [
+			'FILE_CONFLICT|/path/foo.cs|10|20|30|5\\n',
+			'CHANGESET|cs:42@/main/feat@repo@srv\\n',
+		].join('\n');
+		mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+		expect(result.conflicts).toHaveLength(0);
+		expect(result.autoResolved).toHaveLength(1);
+		expect(result.autoResolved[0].path).toBe('/path/foo.cs');
+		expect(result.autoResolved[0].resolution).toBe('source');
+		expect(result.changesetId).toBe(42);
+	});
+
+	it('populates mergedPaths with every touched file (F2, keepSource)', async () => {
+		const stdout = [
+			'APPLY|ADD|/new.txt\\n',
+			'FILE_CONFLICT|/anchor.txt|10|20|30|1\\n',
+			'CHANGESET|cs:50@/main/feat@repo@srv\\n',
+		].join('\n');
+		mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+		// APPLY|ADD adds /new.txt, FILE_CONFLICT adds /anchor.txt — both touched.
+		expect(result.mergedPaths.length).toBeGreaterThanOrEqual(2);
+		expect(result.mergedPaths).toContain('/anchor.txt');
+	});
+
+	it('throws on usage-banner output (F1 — does not return help text)', async () => {
+		mockExecCm.mockResolvedValue({
+			stdout: '',
+			stderr: 'Usage:\n    cm merge ...',
+			exitCode: 1,
+		});
+		// Use keepSource to skip preview-first and hit the parser directly.
+		await expect(backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource')).rejects.toThrow(/merge failed/);
+	});
+
+	it('throws on cm exit != 0 with empty parseable content', async () => {
+		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
+		await expect(backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource')).rejects.toThrow(/failed/);
+	});
+});

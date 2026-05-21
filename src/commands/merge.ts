@@ -54,7 +54,7 @@ export function registerMergeCommands(
 
 				if (!report.canMerge) {
 					const msg = report.conflicts.length > 0
-						? `Merge has ${report.conflicts.length} conflict(s):\n${report.conflicts.slice(0, 5).join('\n')}`
+						? `Merge has ${report.conflicts.length} conflict(s):\n${report.conflicts.slice(0, 5).map(c => c.path).join('\n')}`
 						: report.message ?? 'Merge is not allowed';
 					const proceed = await vscode.window.showWarningMessage(
 						msg,
@@ -83,12 +83,16 @@ export function registerMergeCommands(
 
 				if (result.conflicts.length > 0) {
 					vscode.window.showWarningMessage(
-						`Merge completed with ${result.conflicts.length} conflict(s). Resolve them manually.`,
+						`Merge completed with ${result.conflicts.length} unresolved conflict(s). Resolve them manually.`,
 					);
 				} else {
+					const autoResolvedNote = result.autoResolved.length > 0
+						? ` (${result.autoResolved.length} conflict(s) auto-resolved)`
+						: '';
 					vscode.window.showInformationMessage(
 						`Merged ${sourcePick.label} → ${targetPick.label}` +
-						(result.changesetId ? ` (cs:${result.changesetId})` : ''),
+						(result.changesetId ? ` (cs:${result.changesetId})` : '') +
+						autoResolvedNote,
 					);
 				}
 

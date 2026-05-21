@@ -219,19 +219,114 @@ export interface BlameLine {
 	comment?: string;
 }
 
-/** Result of a merge preview (dry-run) check. */
+/**
+ * How a merge conflict was resolved. Populated by `executeMerge`; in a
+ * preview (`checkMergeAllowed`) every conflict has `resolution: 'unresolved'`
+ * since the merge engine hasn't run.
+ *
+ *   - 'source'      — destination overwritten by source.
+ *   - 'destination' — source dropped, destination kept.
+ *   - 'threeWay'    — Plastic produced merged content via 3-way text merge.
+ *   - 'manual'      — caller resolved via mergeResultFile.
+ *   - 'unresolved'  — conflict still requires action (only valid in preview,
+ *                      or in execute when `mergeStrategy='manual'`).
+ */
+export type MergeConflictResolution =
+	| 'source'
+	| 'destination'
+	| 'threeWay'
+	| 'manual'
+	| 'unresolved';
+
+/**
+ * A single conflict surfaced by Plastic's merge engine. The shape covers
+ * both preview and post-execute callers — see `resolution` for which case.
+ *
+ * `srcRevSpec` / `dstRevSpec` / `baseRevSpec` are the three contributors:
+ * source-branch tip, destination-branch tip, and common ancestor. Values are
+ * Plastic changeset references (`cs:N` form) when known; `baseRevSpec` is
+ * undefined when cm doesn't report an ancestor (e.g. cherry-pick merges).
+ */
+export interface MergeConflictInfo {
+	path: string;
+	/** cm's `--conflict=<idx>` value, for downstream `bpscm_resolve_conflict` calls. */
+	conflictIndex: number;
+	srcRevSpec: string;
+	dstRevSpec: string;
+	baseRevSpec?: string;
+	resolution: MergeConflictResolution;
+}
+
+/**
+ * Result of a merge preview (dry-run) check.
+ *
+ * Replaces the v0.4.x flat `string[]` conflicts with structured `MergeConflictInfo`,
+ * and adds three side-channels the parser surfaces from `cm merge --machinereadable`
+ * output:
+ *
+ *   - `sourceOnlyChanges` — files that would arrive cleanly from src (FILE_SRC lines).
+ *   - `directoryOps`      — directory adds/moves/removes (APPLY|DIR_*, FSPROT lines).
+ *   - `changesetsToMerge` — number of changesets cm would walk to apply the merge.
+ *
+ * `message` is populated only on cm exit ≠ 0 with a non-help-text error.
+ */
 export interface MergeReport {
 	canMerge: boolean;
-	conflicts: string[];
-	changes: number;
+	conflicts: MergeConflictInfo[];
+	sourceOnlyChanges: { path: string; type: 'added' | 'changed' | 'deleted' | 'moved' }[];
+	directoryOps: string[];
+	changesetsToMerge: number;
 	message?: string;
 }
 
-/** Result of an executed merge operation. */
+/**
+ * Result of an executed merge operation.
+ *
+ * `conflicts` are unresolved conflicts requiring caller action (only non-empty
+ * in `mergeStrategy='manual'`). `autoResolved` are conflicts the merge engine
+ * handled per the selected strategy — surfaced separately so the caller can
+ * audit what direction each was resolved in (F6: merge-touched files invisible
+ * in `cm status` after destination-bias auto-resolution).
+ *
+ * `mergedPaths` lists EVERY file the merge engine touched — clean adds,
+ * 3-way text merges, auto-resolved conflicts, the lot. This is the
+ * authoritative answer to "what did this merge change?" because `cm status`
+ * post-merge does not always surface destination-bias resolutions.
+ */
 export interface MergeResult {
 	changesetId: number;
-	conflicts: string[];
+	conflicts: MergeConflictInfo[];
+	autoResolved: MergeConflictInfo[];
+	mergedPaths: string[];
 }
+
+/**
+ * Auto-resolution policy passed to `executeMerge`.
+ *
+ *   - 'keepSource'       → `cm merge --keepsource`. Source side taken wholesale
+ *                          on every text conflict. NO mergetool spawn. Executes
+ *                          unconditionally.
+ *   - 'keepDestination'  → `cm merge --keepdestination`. Destination side taken
+ *                          wholesale. NO mergetool spawn. Executes unconditionally.
+ *   - 'threeWayAuto'     → preview-first. If any conflict exists, returns it as
+ *                          `MergeResult.conflicts` WITHOUT executing the merge.
+ *                          Only commits when preview is conflict-free, in which
+ *                          case Plastic's standard 3-way path runs cleanly.
+ *   - 'manual'           → preview-first, semantically identical to threeWayAuto
+ *                          but signals caller intent. Will gain distinct
+ *                          behavior once C3's conflict-resolution tools land.
+ *
+ * Why threeWayAuto is preview-first (not "attempt 3-way merge"):
+ *   Plastic's `cm merge` ALWAYS spawns the externally-registered mergetool
+ *   from client.conf on unresolvable conflicts — `--nointeractiveresolution`
+ *   only blocks cm's own in-process prompts, not the mergetool launch. We
+ *   have no portable way to suppress that. The only safe headless approach
+ *   is to refuse to execute when a conflict would force the spawn.
+ *
+ * Default is `threeWayAuto`. F2 (silently-dropped conflicts on auto-resolution)
+ * is fixed by surfacing every conflict regardless of strategy.
+ */
+export type MergeStrategy = 'keepSource' | 'keepDestination' | 'threeWayAuto' | 'manual';
 
 /**
  * A single merge link between two changesets, as reported by `cm find merge`.

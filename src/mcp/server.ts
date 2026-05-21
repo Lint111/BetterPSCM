@@ -517,22 +517,55 @@ server.registerTool(
 	'bpscm_merge',
 	{
 		title: 'Merge Branches',
-		description: 'Merge a source branch into a target branch. Use preview=true to check for conflicts without merging.',
+		description: `Merge a source branch into a target branch.
+
+Response shapes:
+  preview=true  → MergeReport: { canMerge, conflicts[], sourceOnlyChanges[], directoryOps[], changesetsToMerge, message? }
+  preview=false → MergeResult: { changesetId, conflicts[], autoResolved[], mergedPaths[] }
+
+Each entry in conflicts[] / autoResolved[] is structured:
+  { path, conflictIndex, srcRevSpec, dstRevSpec, baseRevSpec?, resolution }
+where resolution ∈ 'source' | 'destination' | 'threeWay' | 'manual' | 'unresolved'.
+
+mergedPaths lists EVERY file the merge engine touched — including auto-resolved files
+that 'cm status' does not surface post-merge. Use this list for pre-commit review.
+
+mergeStrategy (default 'threeWayAuto'):
+  'threeWayAuto'      — preview-first. If preview shows any conflict, returns the
+                        conflict list WITHOUT executing (changesetId=0). Only executes
+                        when preview is conflict-free. This avoids cm's externally-
+                        registered mergetool spawning on unresolvable conflicts.
+  'keepSource'        — --keepsource. Source side taken wholesale on every text
+                        conflict. Executes unconditionally; no mergetool spawn.
+  'keepDestination'   — --keepdestination. Destination side taken wholesale.
+                        Executes unconditionally; no mergetool spawn.
+  'manual'            — same preview-first behavior as threeWayAuto. Will gain
+                        distinct semantics once the conflict-resolution tools land in C3.
+
+Notes:
+  - This tool replaces the v0.4.x merge path that silently dropped auto-resolved conflicts
+    (F2) and returned cm's help banner as conflicts on bad arg shapes (F1). All merges now
+    go through a machine-readable parser that surfaces every FILE_CONFLICT regardless of cm
+    exit code. See docs/plans/2026-05-21-mcp-merge-fixes.md.
+  - Headless-safety flags (--machinereadable, --fieldseparator, --endlineseparator) are
+    auto-injected by the in-wrapper guard; callers do not need to pass them.`,
 		inputSchema: z.object({
 			sourceBranch: z.string().describe('Source branch name'),
 			targetBranch: z.string().describe('Target branch name'),
 			comment: z.string().optional().describe('Merge comment'),
 			preview: z.boolean().optional().describe('Only preview, do not execute (default: false)'),
+			mergeStrategy: z.enum(['threeWayAuto', 'keepSource', 'keepDestination', 'manual']).optional()
+				.describe('Auto-resolution policy (default: threeWayAuto). Ignored when preview=true.'),
 		}),
 	},
-	async ({ sourceBranch, targetBranch, comment, preview }) => {
+	async ({ sourceBranch, targetBranch, comment, preview, mergeStrategy }) => {
 		return withMcpLock(async () => {
 			try {
 				if (preview) {
 					const report = await backend().checkMergeAllowed(sourceBranch, targetBranch);
 					return jsonResult(report);
 				}
-				const result = await backend().executeMerge(sourceBranch, targetBranch, comment);
+				const result = await backend().executeMerge(sourceBranch, targetBranch, comment, mergeStrategy);
 				return jsonResult(result);
 			} catch (err) {
 				return errorResult(err instanceof Error ? err.message : String(err));
