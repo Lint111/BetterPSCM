@@ -971,6 +971,37 @@ describe('CliBackend', () => {
 			await expect(backend.releaseLocks([1], 'Release')).rejects.toThrow('not supported');
 		});
 
+		// P5 (0.5.3) — listLocks is CLI-implemented (REST has no GET endpoint).
+		// Verifies the formatted parse path and the empty/error fallback.
+		it('listLocks parses --format output into LockInfo[]', async () => {
+			mockExecCm.mockResolvedValueOnce({
+				stdout: [
+					'14|br:/main|lior|2025-04-05T14:12:00|Assets/Foo.png|Locked',
+					'15|br:/main/feature|alice|2025-04-06T09:00:00|Assets/Bar.psd|Retained',
+				].join('\n'),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const locks = await backend.listLocks();
+			expect(locks).toHaveLength(2);
+			expect(locks[0]).toMatchObject({
+				itemId: 14,
+				name: 'Assets/Foo.png',
+				owner: 'lior',
+				branch: 'br:/main',
+				status: 'Locked',
+			});
+			expect(locks[1].status).toBe('Retained');
+		});
+
+		it('listLocks returns [] when cm lock list fails or is unsupported', async () => {
+			// Both invocations (formatted + bare) fail — listLocks should not throw.
+			mockExecCm.mockRejectedValue(new Error('Unknown command "lock"'));
+			const locks = await backend.listLocks();
+			expect(locks).toEqual([]);
+		});
+
 		it('lock NotSupportedError includes backend name', async () => {
 			try {
 				await backend.listLockRules();

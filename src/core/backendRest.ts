@@ -817,6 +817,14 @@ export class RestBackend implements PlasticBackend {
 		return new Map();
 	}
 
+	// P5 (0.5.3): the OpenAPI spec only exposes DELETE on the locks endpoint,
+	// no GET. The CLI backend is the only path to a list — the Hybrid router
+	// adds `listLocks` to HYBRID_CLI_METHODS so this stub never runs in
+	// practice. Kept consistent with the other unsupported lock ops.
+	async listLocks(): Promise<LockInfo[]> {
+		throw new NotSupportedError('listLocks', this.name);
+	}
+
 	async releaseLocks(itemIds: number[], mode: 'Delete' | 'Release'): Promise<void> {
 		const client = getClient();
 		const orgName = getOrgName();

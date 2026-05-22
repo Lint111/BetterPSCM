@@ -63,6 +63,28 @@ in-flight merges now has a click path in the SCM sidebar.
 - `bpscm_clear_pending_merge` → Clear Record title-bar action
 - `bpscm_workcopy_diff against=...` → Compare With… / inline diff buttons
 
+### W4 (0.5.3 fourth commit)
+
+- **P5 (paper-cut) — `Release Locks` asked users to type item IDs by hand.**
+  New `backend.listLocks()` parses `cm lock list` (formatted + bare fallback);
+  the VS Code command now shows a multi-select QuickPick populated with active
+  locks (path, owner, branch, date). Falls back to the prior freeform prompt
+  on cm versions / setups where listing isn't supported, so the command never
+  regresses. REST throws NotSupportedError — the OpenAPI spec exposes only
+  DELETE on /locks. Hybrid backend routes `listLocks` to the CLI side.
+- **P3 (paper-cut) — `Show File History` was a dead-end QuickPick.** Picking
+  a revision now opens a follow-up picker with four real actions:
+    - Diff against parent — `vscode.diff` between the picked `revid:N` and
+      the next-older entry's revspec (when one exists).
+    - Open this revision — virtual document via PlasticContentProvider.
+    - Open in History Graph — focus the graph; follow-active-editor filters
+      it to the file.
+    - Copy changeset ID — `cs:N` to the clipboard.
+- **P6 (paper-cut) — `Update Workspace` dumped conflicts as plaintext.** Now
+  refreshes the SCM panel first, then shows "View in SCM Panel" (focuses the
+  panel where CO/CP entries already render). When a pending-merge record
+  exists (W3 view), also offers "View Pending Merge".
+
 ### Tests
 
 - New `pendingMergeTreeProvider.test.ts` covers record-present, record-absent
@@ -71,6 +93,14 @@ in-flight merges now has a click path in the SCM sidebar.
   lookup error paths.
 - New `diffAgainst.test.ts` covers QuickPick rendering with merge contributors,
   base-fallback for unmatched paths, and the pinned mergeSrc/mergeDst handlers.
+- New `lock.test.ts` covers the multi-select picker, freeform fallback when
+  listLocks returns []/throws, and the no-valid-IDs warning path.
+- New `history.test.ts` covers the four follow-up actions (Diff vs parent,
+  Open this revision, Open in History Graph, Copy changeset ID) plus the
+  no-parent edge case.
+- New `update.test.ts` covers the conflict-navigation flow and the
+  pending-merge augmentation.
+- `backendCli.test.ts` gains listLocks parse + failure-fallback tests.
 
 ## [0.5.2] - 2026-05-22
 

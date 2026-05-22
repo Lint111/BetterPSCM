@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
-import { listLockRules, createLockRule, deleteLockRules, releaseLocks } from '../core/workspace';
+import { listLockRules, createLockRule, deleteLockRules, releaseLocks, listLocks } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
-import type { LockRuleInfo } from '../core/types';
+import type { LockRuleInfo, LockInfo } from '../core/types';
 
 export function registerLockCommands(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
@@ -90,13 +90,13 @@ export function registerLockCommands(context: vscode.ExtensionContext): void {
 
 		vscode.commands.registerCommand(COMMANDS.releaseLocks, async () => {
 			try {
-				const input = await vscode.window.showInputBox({
-					prompt: 'Item IDs to unlock (comma-separated)',
-					placeHolder: '123, 456',
-				});
-				if (!input) return;
-
-				const itemIds = input.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+				// P5 (0.5.3): try to list active locks via `cm lock list` so the
+				// user picks from a multi-select instead of typing IDs by hand.
+				// listLocks() returns [] on parse failure / cm versions that
+				// don't support listing — we fall back to the freeform prompt
+				// in that case so this never regresses the prior UX.
+				const itemIds = await selectLockItemIds();
+				if (itemIds === undefined) return;
 				if (itemIds.length === 0) {
 					vscode.window.showWarningMessage('No valid item IDs provided.');
 					return;
@@ -121,4 +121,51 @@ export function registerLockCommands(context: vscode.ExtensionContext): void {
 			}
 		}),
 	);
+}
+
+/**
+ * Resolve the item-ids the user wants to act on for "Release Locks".
+ *
+ * P5 (0.5.3): the old prompt was just a comma-separated freeform text input.
+ * Now we try `backend.listLocks()` first and present a multi-select QuickPick
+ * — when cm has the data, the user picks from real entries. Falls back to
+ * the freeform prompt when listing fails or returns no rows so the command
+ * still works on cm versions / setups where `cm lock list` isn't useful.
+ *
+ * Returns:
+ *   - number[] when the user submitted IDs (may be empty if input was invalid)
+ *   - undefined when the user cancelled
+ */
+async function selectLockItemIds(): Promise<number[] | undefined> {
+	const locks = await listLocks().catch((err) => {
+		logError('listLocks failed; falling back to manual ID entry', err);
+		return [] as LockInfo[];
+	});
+
+	if (locks.length > 0) {
+		const items = locks.map((l) => ({
+			label: l.name || `Item ${l.itemId}`,
+			description: `id:${l.itemId}${l.branch ? ` · ${l.branch}` : ''}`,
+			detail: [l.owner || '(unknown owner)', l.date].filter(Boolean).join(' · '),
+			itemId: l.itemId,
+		}));
+		const picked = await vscode.window.showQuickPick(items, {
+			placeHolder: `Select lock(s) to release — ${locks.length} active`,
+			canPickMany: true,
+			matchOnDescription: true,
+			matchOnDetail: true,
+		});
+		if (!picked) return undefined;
+		return picked.map((p) => p.itemId);
+	}
+
+	const input = await vscode.window.showInputBox({
+		prompt: 'Item IDs to unlock (comma-separated). Use `cm lock list` to discover IDs.',
+		placeHolder: '123, 456',
+	});
+	if (input === undefined) return undefined;
+	return input
+		.split(',')
+		.map((s) => parseInt(s.trim(), 10))
+		.filter((n) => Number.isFinite(n) && n > 0);
 }

@@ -17,7 +17,7 @@ import type {
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
 	MergeReport, MergeResult, MergeLink, MergeStrategy,
-	LockRuleInfo,
+	LockRuleInfo, LockInfo,
 } from './types';
 
 // Re-export for consumers that import from workspace.ts
@@ -242,6 +242,10 @@ export async function deleteLockRules(): Promise<void> {
 
 export async function releaseLocks(itemIds: number[], mode: 'Delete' | 'Release'): Promise<void> {
 	return getBackend().releaseLocks(itemIds, mode);
+}
+
+export async function listLocks(): Promise<LockInfo[]> {
+	return getBackend().listLocks();
 }
 
 export async function resolveRevisionPaths(revisionIds: number[]): Promise<Map<number, string>> {

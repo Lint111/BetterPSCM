@@ -242,6 +242,17 @@ export interface PlasticBackend {
 	deleteLockRulesForRepo(): Promise<void>;
 	/** Release or delete locks on specific items. */
 	releaseLocks(itemIds: number[], mode: 'Delete' | 'Release'): Promise<void>;
+	/**
+	 * List active locks on items in the repository. Used by the VS Code
+	 * Release Locks command so users can pick from a multi-select instead of
+	 * typing IDs by hand (P5, 0.5.3).
+	 *
+	 * CLI backend: parses `cm lock list`. May return a subset of `LockInfo`
+	 * fields (no `holderBranchName` / `destinationBranchName`).
+	 * REST backend: not supported (no GET endpoint in the current spec).
+	 * Returns an empty array on parse failure or when cm has no locks to list.
+	 */
+	listLocks(): Promise<LockInfo[]>;
 }
 
 let activeBackend: PlasticBackend | undefined;

@@ -495,18 +495,35 @@ export interface LockRuleInfo {
 	destinationBranches: string[];
 }
 
-/** An active lock on a specific item in the repository. */
+/**
+ * An active lock on a specific item in the repository.
+ *
+ * Returned by `backend.listLocks()`. Shape merges the REST `LockModel` schema
+ * with the subset of fields that `cm lock list` produces. The REST-only
+ * fields are optional so a CLI-backed listLocks can return the fields it
+ * actually has without forcing fake defaults.
+ *
+ *   - `itemId` / `owner` / `date` / `name` (path) — always populated.
+ *   - `branch` — populated when the CLI / REST reports it (it does in both today).
+ *   - `id` / `holderBranchName` / `destinationBranchName` / etc. — REST only.
+ *
+ * P5 (0.5.3): the type was originally REST-shaped because the OpenAPI spec
+ * has only DELETE /locks; the GET capability is added via `cm lock list` in
+ * the CLI backend, which doesn't surface the holder/destination IDs.
+ */
 export interface LockInfo {
-	id: string;
+	itemId: number;
 	name: string;
-	status: LockStatus;
-	holderBranchName: string;
-	holderBranchId: number;
-	destinationBranchName: string;
-	destinationBranchId: number;
 	owner: string;
 	date: string;
-	itemId: number;
+	branch?: string;
+	status?: LockStatus;
+	// REST-only fields (LockModel from the OpenAPI schema):
+	id?: string;
+	holderBranchName?: string;
+	holderBranchId?: number;
+	destinationBranchName?: string;
+	destinationBranchId?: number;
 }
 
 /** Thrown when a backend does not support a particular operation. */

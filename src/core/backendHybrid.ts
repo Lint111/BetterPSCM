@@ -18,6 +18,9 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'getWorkcopyDiff',
 	// C6 F12 — range query implemented only on CLI
 	'listChangesetsOnBranch',
+	// P5 (0.5.3) — listLocks is CLI-only because the OpenAPI spec exposes
+	// only DELETE on /locks; no GET endpoint exists.
+	'listLocks',
 ]);
 
 /** Methods where CLI is tried first, falling back to REST on failure. */

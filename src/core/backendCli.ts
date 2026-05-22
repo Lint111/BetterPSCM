@@ -1293,6 +1293,40 @@ export class CliBackend implements PlasticBackend {
 	async deleteLockRulesForRepo(): Promise<void> { throw new NotSupportedError('deleteLockRulesForRepo', this.name); }
 	async releaseLocks(): Promise<void> { throw new NotSupportedError('releaseLocks', this.name); }
 
+	/**
+	 * Enumerate active locks via `cm lock list`. The OpenAPI spec exposes
+	 * only DELETE on /locks, so this is the only path to a list — the REST
+	 * backend throws NotSupportedError for the same call.
+	 *
+	 * Defensive against cm version drift: we ask for `--smartlocks`+`--format`
+	 * to get a stable layout, fall back to bare `cm lock list` when cm
+	 * doesn't recognise the flags. If parsing fails entirely we return an
+	 * empty array — the caller (P5 UI) treats empty as "fall back to manual
+	 * ID entry" so the worst case is the old UX, not a hard error.
+	 */
+	async listLocks(): Promise<LockInfo[]> {
+		// Preferred shape: --format gives us a stable pipe-delimited layout
+		// that survives cm version changes. Fields chosen to mirror the
+		// REST LockModel as closely as cm reports them.
+		const formatSpec = '{item}|{branch}|{owner}|{date}|{path}|{type}';
+		const tryFormatted = await this._execCm(['lock', 'list', `--format=${formatSpec}`])
+			.catch(() => undefined);
+
+		if (tryFormatted && tryFormatted.exitCode === 0) {
+			const parsed = parseLockListFormatted(tryFormatted.stdout);
+			if (parsed.length > 0 || tryFormatted.stdout.trim() === '') return parsed;
+		}
+
+		// Fallback: bare output. Older Plastic versions accept `cm lock list`
+		// with no format flag and emit human-readable lines.
+		const bare = await this._execCm(['lock', 'list']).catch(() => undefined);
+		if (!bare || bare.exitCode !== 0) {
+			log('[listLocks] cm lock list failed or unsupported; returning empty list');
+			return [];
+		}
+		return parseLockListBare(bare.stdout);
+	}
+
 	async executeMerge(
 		sourceBranch: string,
 		targetBranch: string,
@@ -2070,6 +2104,93 @@ export function extractReviewersFromComments(xml: string): ReviewerInfo[] {
 		status,
 		isGroup: false,
 	}));
+}
+
+/**
+ * Parse `cm lock list --format={item}|{branch}|{owner}|{date}|{path}|{type}`.
+ *
+ * Lines that don't match the expected pipe layout are skipped — this is the
+ * defensive case for cm versions that ignore the --format flag or emit
+ * extra header/footer text alongside the data rows.
+ *
+ * Returns `{}` (empty array) when no rows parse; callers treat that as
+ * "fall back to manual ID entry" rather than a hard error.
+ */
+export function parseLockListFormatted(stdout: string): LockInfo[] {
+	const out: LockInfo[] = [];
+	for (const line of stdout.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		const parts = line.split('|');
+		// Expect 6 fields, but a path containing '|' would expand the array —
+		// take the first 4 as item|branch|owner|date and re-join the rest.
+		if (parts.length < 5) continue;
+		const itemRaw = parts[0]?.trim();
+		const branch = parts[1]?.trim() || undefined;
+		const owner = parts[2]?.trim() || '';
+		const date = parts[3]?.trim() || '';
+		const typeField = parts[parts.length - 1]?.trim() || '';
+		const path = parts.slice(4, -1).join('|').trim() || parts[4]?.trim() || '';
+		const itemId = Number.parseInt(itemRaw ?? '', 10);
+		if (!Number.isFinite(itemId) || itemId <= 0) continue;
+		const status = typeField.toLowerCase().includes('retain') ? 'Retained' : 'Locked';
+		out.push({
+			itemId,
+			name: path,
+			owner,
+			date,
+			branch,
+			status,
+		});
+	}
+	return out;
+}
+
+/**
+ * Best-effort parser for bare `cm lock list` output (no --format flag).
+ *
+ * Plastic prints locks in a tabular form whose exact columns vary between
+ * versions, so we extract what we can per line: the leading integer (item id),
+ * a path-like token, and an owner-like token. Anything we can't parse is
+ * silently dropped — the UI fallback handles the empty case.
+ */
+export function parseLockListBare(stdout: string): LockInfo[] {
+	const out: LockInfo[] = [];
+	for (const line of stdout.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		// Skip header lines ("ItemId Status Owner..." etc.).
+		if (/^\s*ItemId\b/i.test(line)) continue;
+		const tokens = line.trim().split(/\s+/);
+		if (tokens.length < 2) continue;
+		const itemId = Number.parseInt(tokens[0], 10);
+		if (!Number.isFinite(itemId) || itemId <= 0) continue;
+
+		// Find the right-most path-like token (contains a '/' or '\\').
+		let pathToken = '';
+		for (let i = tokens.length - 1; i >= 0; i--) {
+			if (tokens[i].includes('/') || tokens[i].includes('\\')) {
+				pathToken = tokens[i];
+				break;
+			}
+		}
+		// Owner heuristic: first token that looks like an email or a bare username
+		// and isn't the path.
+		let owner = '';
+		for (const t of tokens.slice(1)) {
+			if (t === pathToken) continue;
+			if (/@/.test(t) || /^[A-Za-z][A-Za-z0-9._-]+$/.test(t)) {
+				owner = t;
+				break;
+			}
+		}
+
+		out.push({
+			itemId,
+			name: pathToken,
+			owner,
+			date: '',
+		});
+	}
+	return out;
 }
 
 function parseAnnotateOutput(stdout: string): BlameLine[] {
