@@ -9,6 +9,7 @@ import { showErrorWithOutputAction } from '../util/errorToast';
 import { PLASTIC_URI_SCHEME } from '../constants';
 import { DIFF_CHANGE_TYPES, BULK_OPERATION_THRESHOLD } from '../core/safety';
 import { executeDestructiveRevert, classifyDestructiveFiles, AuditLogger } from '../core/destructiveOps';
+import { openDiffEditor } from '../util/diffView';
 import { getBackend } from '../core/backend';
 import { getCurrentBranch } from '../core/workspace';
 
@@ -114,7 +115,7 @@ export function registerGeneralCommands(
 						? `${oldName} → ${fileName} (Base ↔ Working)`
 						: `${fileName} (Base ↔ Working)`;
 
-					await vscode.commands.executeCommand('vscode.diff', originalUri, uri, title);
+					await openDiffEditor(originalUri, uri, title);
 				} catch (err) {
 					logError(`Failed to open change — ${err instanceof Error ? err.message : err}`, err);
 					try {

@@ -5,6 +5,7 @@ import { logError } from '../util/logger';
 import { showErrorWithOutputAction } from '../util/errorToast';
 import { buildPlasticUri } from '../util/uri';
 import { getWorkspaceGuid } from '../api/client';
+import { openDiffEditor } from '../util/diffView';
 import type { FileHistoryEntry } from '../core/types';
 
 export function registerHistoryCommands(context: vscode.ExtensionContext): void {
@@ -164,8 +165,7 @@ async function showHistoryFollowUp(
 			const pickedUri = buildPlasticUri(wsGuid, `revid:${picked.revisionId}`, relativePath);
 			const parentUri = buildPlasticUri(wsGuid, `revid:${parent.revisionId}`, relativePath);
 			const fileName = relativePath.split('/').pop() ?? relativePath;
-			await vscode.commands.executeCommand(
-				'vscode.diff',
+			await openDiffEditor(
 				parentUri,
 				pickedUri,
 				`${fileName} (cs:${parent.changesetId} ↔ cs:${picked.changesetId})`,

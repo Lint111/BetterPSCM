@@ -3,6 +3,7 @@ import { listChangesets, listMerges, getCurrentBranch, getChangesetDiff, findCha
 import type { MergeLink } from '../core/types';
 import { log, logError } from '../util/logger';
 import { buildPlasticUri } from '../util/uri';
+import { openDiffEditor } from '../util/diffView';
 import { LruCache, TtlCache } from '../util/cache';
 import { getWorkspaceGuid } from '../api/client';
 import { coreStyles, errorStyles } from './webviewStyles';
@@ -365,13 +366,10 @@ export class HistoryGraphViewProvider implements vscode.WebviewViewProvider, vsc
 			const fileName = normalizedPath.split('/').pop() ?? normalizedPath;
 			const title = `${fileName} (cs:${parentId} ↔ cs:${changesetId})`;
 
-			// Enable hiding unchanged regions for cleaner diffs
-			const diffConfig = vscode.workspace.getConfiguration('diffEditor');
-			if (!diffConfig.get<boolean>('hideUnchangedRegions.enabled')) {
-				await diffConfig.update('hideUnchangedRegions.enabled', true, vscode.ConfigurationTarget.Global);
-			}
-
-			await vscode.commands.executeCommand('vscode.diff', oldUri, newUri, title);
+			// Route through the shared helper so every BetterPSCM diff entry
+			// point applies hideUnchangedRegions consistently. Was the only
+			// site enabling it pre-fix.
+			await openDiffEditor(oldUri, newUri, title);
 		} catch (err) {
 			logError('Failed to open diff', err);
 			// Fallback: open the workspace file

@@ -5,6 +5,7 @@ import { getWorkspaceGuid } from '../api/client';
 import { buildPlasticUri, parsePlasticUri } from '../util/uri';
 import { logError } from '../util/logger';
 import { showErrorWithOutputAction } from '../util/errorToast';
+import { openDiffEditor } from '../util/diffView';
 import type { WorkcopyDiffAgainst } from '../core/types';
 import type { PendingMergeTreeProvider, PendingMergeItem } from '../views/pendingMergeTreeProvider';
 import { resolveItemPath } from './pendingMerge';
@@ -120,7 +121,7 @@ async function showDiffAgainstHandler(
 	const fileName = path.split('/').pop() ?? path;
 	const title = `${fileName} (${titleSuffix} ↔ Working)`;
 	try {
-		await vscode.commands.executeCommand('vscode.diff', leftUri, workspaceUri, title);
+		await openDiffEditor(leftUri, workspaceUri, title);
 	} catch (err) {
 		showErrorWithOutputAction(
 			`Diff failed: ${err instanceof Error ? err.message : String(err)}`,
