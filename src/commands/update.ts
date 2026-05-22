@@ -3,6 +3,7 @@ import { COMMANDS } from '../constants';
 import { updateWorkspace } from '../core/workspace';
 import { getBackend } from '../core/backend';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 
 export function registerUpdateCommands(
@@ -44,9 +45,9 @@ export function registerUpdateCommands(
 					},
 				);
 			} catch (err) {
-				logError('Update workspace failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to update workspace: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

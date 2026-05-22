@@ -4,6 +4,7 @@ import { getBackend } from '../core/backend';
 import { getWorkspaceGuid } from '../api/client';
 import { buildPlasticUri, parsePlasticUri } from '../util/uri';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { WorkcopyDiffAgainst } from '../core/types';
 import type { PendingMergeTreeProvider, PendingMergeItem } from '../views/pendingMergeTreeProvider';
 import { resolveItemPath } from './pendingMerge';
@@ -121,9 +122,9 @@ async function showDiffAgainstHandler(
 	try {
 		await vscode.commands.executeCommand('vscode.diff', leftUri, workspaceUri, title);
 	} catch (err) {
-		logError('showDiffAgainst failed', err);
-		vscode.window.showErrorMessage(
+		showErrorWithOutputAction(
 			`Diff failed: ${err instanceof Error ? err.message : String(err)}`,
+			err,
 		);
 	}
 }

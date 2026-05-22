@@ -135,6 +135,18 @@ export async function listChangesets(branchName?: string, limit?: number): Promi
 }
 
 /**
+ * Range query for changesets on a specific branch. Y6 (0.5.3) — surfaces
+ * `bpscm_changesets_on_branch` in the IDE for "show me everything that
+ * landed on this branch since cs:N" audits.
+ */
+export async function listChangesetsOnBranch(
+	branch: string,
+	options?: { since?: number; until?: number; limit?: number },
+): Promise<ChangesetInfo[]> {
+	return getBackend().listChangesetsOnBranch(branch, options);
+}
+
+/**
  * List merge links across the repository (src → dst changeset pairs).
  * Used by the history graph to render merge edges in addition to parent edges.
  */

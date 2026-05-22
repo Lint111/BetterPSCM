@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { COMMANDS } from '../constants';
 import { getBackend } from '../core/backend';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 import type { PendingMergeTreeProvider, PendingMergeItem } from '../views/pendingMergeTreeProvider';
 
@@ -58,9 +59,9 @@ export function registerPendingMergeCommands(
 				const summary = parts.length > 0 ? ` (${parts.join(' · ')})` : '';
 				vscode.window.showInformationMessage(`Merge aborted.${summary}`);
 			} catch (err) {
-				logError('abortPendingMerge failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Abort merge failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -86,9 +87,9 @@ export function registerPendingMergeCommands(
 				tree.refresh();
 				vscode.window.showInformationMessage('Pending-merge record cleared.');
 			} catch (err) {
-				logError('clearPendingMerge failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Clear pending merge failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -114,9 +115,9 @@ export function registerPendingMergeCommands(
 						{ modal: true },
 					);
 				} catch (err) {
-					logError('showMergeContributors failed', err);
-					vscode.window.showErrorMessage(
+					showErrorWithOutputAction(
 						`Show contributors failed: ${err instanceof Error ? err.message : String(err)}`,
+						err,
 					);
 				}
 			},

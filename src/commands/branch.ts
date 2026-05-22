@@ -3,7 +3,8 @@ import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 import { listBranches, createBranch, deleteBranch, getCurrentBranch } from '../core/workspace';
 import { safeSwitchBranch } from './branchSwitch';
 import { COMMANDS } from '../constants';
-import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
+import { formatRelativeDate } from '../util/dateFormat';
 
 export function registerBranchCommands(
 	context: vscode.ExtensionContext,
@@ -23,12 +24,23 @@ export function registerBranchCommands(
 						listBranches(),
 						getCurrentBranch(),
 					]);
+					// P12 (0.5.3): show "${relativeDate} · ${owner}" so the user
+					// can pick the freshest branch without cross-referencing
+					// dates manually. The absolute timestamp lands in detail
+					// (visible while typing) and the main descriptor stays
+					// readable in the picker list.
 					const items = branches
 						.filter(b => b.name !== current)
-						.map(b => ({
-							label: b.name,
-							description: b.isMain ? 'main' : b.owner,
-						}));
+						.map(b => {
+							const ownerLabel = b.isMain ? 'main' : b.owner;
+							const relDate = formatRelativeDate(b.date);
+							const desc = relDate ? `${relDate} · ${ownerLabel}` : ownerLabel;
+							return {
+								label: b.name,
+								description: desc,
+								detail: b.date || undefined,
+							};
+						});
 
 					const picked = await vscode.window.showQuickPick(items, {
 						placeHolder: 'Select branch to switch to',
@@ -43,9 +55,9 @@ export function registerBranchCommands(
 					vscode.window.showInformationMessage(`Switched to ${targetBranch}`);
 				}
 			} catch (err) {
-				logError('Switch branch failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to switch branch: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -65,9 +77,9 @@ export function registerBranchCommands(
 
 				vscode.window.showInformationMessage(`Branch ${name} created`);
 			} catch (err) {
-				logError('Create branch failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to create branch: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -96,10 +108,15 @@ export function registerBranchCommands(
 				} else {
 					const items = branches
 						.filter(b => b.name !== current)
-						.map(b => ({
-							label: b.name,
-							description: b.owner,
-						}));
+						.map(b => {
+							const relDate = formatRelativeDate(b.date);
+							const desc = relDate ? `${relDate} · ${b.owner}` : b.owner;
+							return {
+								label: b.name,
+								description: desc,
+								detail: b.date || undefined,
+							};
+						});
 
 					const picked = await vscode.window.showQuickPick(items, {
 						placeHolder: 'Select branch to delete',
@@ -114,19 +131,26 @@ export function registerBranchCommands(
 					return;
 				}
 
+				// P10 (0.5.3): standardised destructive-action template — explicit
+				// count + scope + cannot-be-undone callout. Matches the wording
+				// shape used by cleanStale so the user sees a consistent dialog
+				// across every destructive command.
 				const answer = await vscode.window.showWarningMessage(
-					`Delete branch "${target.name}"?\n\nThis cannot be undone if the branch has unique changesets that aren't reachable from elsewhere.`,
+					`Delete 1 branch on this repository?\n\n` +
+					`  • ${target.name}\n\n` +
+					`Scope: repository "${target.name.split('/')[1] ?? 'this repo'}" on the configured Plastic server.\n` +
+					`This cannot be undone if the branch has unique changesets that aren't reachable from elsewhere.`,
 					{ modal: true },
-					'Delete',
+					'Delete Branch',
 				);
-				if (answer !== 'Delete') return;
+				if (answer !== 'Delete Branch') return;
 
 				await deleteBranch(target.id);
 				vscode.window.showInformationMessage(`Branch ${target.name} deleted`);
 			} catch (err) {
-				logError('Delete branch failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to delete branch: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

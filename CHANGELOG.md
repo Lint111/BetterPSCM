@@ -85,6 +85,35 @@ in-flight merges now has a click path in the SCM sidebar.
   panel where CO/CP entries already render). When a pending-merge record
   exists (W3 view), also offers "View Pending Merge".
 
+### W5 (0.5.3 fifth commit)
+
+- **P9 (paper-cut) — Status bar `Changes` badge ran a manual refresh on
+  click.** The poller already keeps that count fresh and the user almost
+  always wants the SCM panel itself — repointed at `workbench.view.scm`.
+- **P10 (paper-cut) — Destructive confirmation dialogs weren't proportional.**
+  `deleteBranch` and `deleteLockRules` now match `cleanStale`'s modal
+  template: explicit count + scope ("this organization", "this repository"),
+  cannot-be-undone callout, distinct button labels ("Delete Branch", "Delete
+  All Rules") instead of the generic "Delete".
+- **P11 (paper-cut) — Error toasts swallowed useful hints.** New
+  `src/util/errorToast.ts` exposes `showErrorWithOutputAction(message, err)`
+  which shows the toast with a "View Output" button that focuses the Plastic
+  SCM channel. Applied to every catch-block error toast in
+  `src/commands/*.ts` (16 sites across 14 files).
+- **P12 (paper-cut) — Branch listings were inconsistent.** The SwitchBranch
+  picker showed only owner; the tree showed absolute date + owner. New
+  `src/util/dateFormat.ts` produces relative strings ("2 days ago", "3
+  weeks ago"); both surfaces now show
+  `${relativeDate} · ${owner}` with the absolute date in the tooltip /
+  detail. Branch freshness is the most useful disambiguator.
+- **Y2 (polish) — Code Reviews tree had no refresh action.** New
+  `bpscm.refreshCodeReviews` command + view title-bar entry.
+- **Y6 (polish) — `bpscm_changesets_on_branch` had no IDE surface.** New
+  `bpscm.showRecentChangesetsOnBranch` command — prompts for branch (with
+  current marked), then "since cs:N" or default last-100, renders results
+  as a QuickPick sorted newest-first, and hands off to the history graph
+  on selection.
+
 ### Tests
 
 - New `pendingMergeTreeProvider.test.ts` covers record-present, record-absent
@@ -101,6 +130,10 @@ in-flight merges now has a click path in the SCM sidebar.
 - New `update.test.ts` covers the conflict-navigation flow and the
   pending-merge augmentation.
 - `backendCli.test.ts` gains listLocks parse + failure-fallback tests.
+- New `dateFormat.test.ts` covers minute/hour/day/week/month/year boundaries,
+  ISO parsing, parse-failure pass-through, future-date fallback, empty input.
+- New `errorToast.test.ts` covers the toast payload, logError forwarding,
+  the "View Output" focus action, and the no-error-supplied skip path.
 
 ## [0.5.2] - 2026-05-22
 

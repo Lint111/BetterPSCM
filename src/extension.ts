@@ -15,6 +15,7 @@ import { registerBranchCommands } from './commands/branch';
 import { registerUpdateCommands } from './commands/update';
 import { registerCodeReviewCommands } from './commands/codeReview';
 import { registerHistoryCommands } from './commands/history';
+import { registerChangesetsOnBranchCommand } from './commands/changesetsOnBranch';
 import { registerMergeCommands } from './commands/merge';
 import { registerLabelCommands } from './commands/label';
 import { registerAuthCommands } from './commands/auth';
@@ -263,6 +264,7 @@ async function setupProvider(context: vscode.ExtensionContext): Promise<void> {
 	registerBranchCommands(context, provider);
 	registerUpdateCommands(context, provider);
 	registerHistoryCommands(context);
+	registerChangesetsOnBranchCommand(context);
 	registerMergeCommands(context, provider);
 	registerLabelCommands(context);
 	registerLockCommands(context);
@@ -311,6 +313,13 @@ async function setupProvider(context: vscode.ExtensionContext): Promise<void> {
 		vscode.window.createTreeView('bpscm.codeReviewsView', {
 			treeDataProvider: codeReviewsTree,
 		}),
+	);
+	// Y2 (0.5.3): the code reviews tree had no refresh action — users had to
+	// re-trigger the whole "register tree view" path via reload to pick up
+	// new reviews. Wire the existing provider.refresh() to a command + the
+	// view title bar.
+	context.subscriptions.push(
+		vscode.commands.registerCommand(COMMANDS.refreshCodeReviews, () => codeReviewsTree.refresh()),
 	);
 
 	// Register review comments tree view

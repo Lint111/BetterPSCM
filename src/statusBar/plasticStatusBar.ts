@@ -18,8 +18,12 @@ export class PlasticStatusBar implements vscode.Disposable {
 		this.branchItem.tooltip = 'BetterPSCM: Current Branch (click to switch)';
 
 		this.changesItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
-		this.changesItem.command = COMMANDS.refresh;
-		this.changesItem.tooltip = 'BetterPSCM: Pending Changes (click to refresh)';
+		// P9 (0.5.3): clicking the pending-changes badge used to fire a manual
+		// refresh — but the poller already keeps the count fresh and the user
+		// almost always wants to see the list, not re-trigger the fetch. Route
+		// to the built-in SCM view focus command instead.
+		this.changesItem.command = 'workbench.view.scm';
+		this.changesItem.tooltip = 'BetterPSCM: Pending Changes (click to open SCM view)';
 
 		// Update changes and branch on status poll
 		this.disposables.push(

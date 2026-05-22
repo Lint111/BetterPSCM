@@ -46,7 +46,10 @@ describe('BranchesTreeProvider', () => {
 		expect(children![0].branch.name).toBe('/main');
 	});
 
-	it('marks current branch with checkmark description including date', async () => {
+	// P12 (0.5.3): description switched to "${relativeDate} · ${owner} · current".
+	// The absolute date moves to the tooltip; the description shows a relative
+	// label ("4 months ago" etc.) backed by formatRelativeDate.
+	it('marks current branch with relative-date + owner + "current" suffix', async () => {
 		mockListBranches.mockResolvedValue([
 			{ id: 1, name: '/main', owner: 'user', date: '2026-01-01', isMain: true },
 		]);
@@ -55,8 +58,9 @@ describe('BranchesTreeProvider', () => {
 		const children = await provider.getChildren();
 		const item = provider.getTreeItem(children![0]);
 		expect(item.description).toContain('current');
-		expect(item.description).toContain('2026-01-01');
 		expect(item.description).toContain('user');
+		// Tooltip still has the absolute date for disambiguation.
+		expect(item.tooltip).toContain('2026-01-01');
 	});
 
 	it('returns empty array on error', async () => {

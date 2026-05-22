@@ -276,6 +276,17 @@
         "title": "Compare With…",
         "icon": "$(git-compare)",
         "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.refreshCodeReviews",
+        "title": "Refresh Code Reviews",
+        "icon": "$(refresh)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.showRecentChangesetsOnBranch",
+        "title": "Show Recent Changesets on Branch…",
+        "category": "BetterPSCM"
       }
     ],
     "menus": {
@@ -456,7 +467,12 @@
         {
           "command": "bpscm.createCodeReview",
           "when": "view == bpscm.codeReviewsView",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "bpscm.refreshCodeReviews",
+          "when": "view == bpscm.codeReviewsView",
+          "group": "navigation@2"
         },
         {
           "command": "bpscm.nextReviewComment",

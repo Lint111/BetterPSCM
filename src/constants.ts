@@ -56,6 +56,9 @@ export const COMMANDS = {
 	diffAgainstMergeSrc: 'bpscm.diffAgainstMergeSrc',
 	diffAgainstMergeDst: 'bpscm.diffAgainstMergeDst',
 	showDiffAgainst: 'bpscm.showDiffAgainst',
+	// W5 (0.5.3)
+	refreshCodeReviews: 'bpscm.refreshCodeReviews',
+	showRecentChangesetsOnBranch: 'bpscm.showRecentChangesetsOnBranch',
 } as const;
 
 // ── Timeout and cache constants ─────────────────────────────────────

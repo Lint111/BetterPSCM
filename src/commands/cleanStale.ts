@@ -9,7 +9,8 @@ import {
 } from '../core/destructiveOps';
 import { getBackend } from '../core/backend';
 import { getCurrentBranch } from '../core/workspace';
-import { log, logError } from '../util/logger';
+import { log } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 
 /** Maximum number of file paths shown inline in the confirmation dialog. */
@@ -202,9 +203,9 @@ export function registerCleanStaleCommand(
 					{ modal: false },
 				);
 			} catch (err) {
-				logError('cleanStale failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`BetterPSCM: Failed to clean stale changes — ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

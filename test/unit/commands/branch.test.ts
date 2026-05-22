@@ -154,7 +154,7 @@ describe('branch commands', () => {
 			]);
 			mockGetCurrentBranch.mockResolvedValue('/main');
 			window.showQuickPick.mockResolvedValue({ label: '/main/old' });
-			window.showWarningMessage.mockResolvedValue('Delete');
+			window.showWarningMessage.mockResolvedValue('Delete Branch');
 
 			await registeredHandlers[COMMANDS.deleteBranch]();
 
@@ -199,7 +199,7 @@ describe('branch commands', () => {
 				{ id: 9, name: '/main/old', owner: 'dev', date: '', isMain: false },
 			]);
 			mockGetCurrentBranch.mockResolvedValue('/main');
-			window.showWarningMessage.mockResolvedValue('Delete');
+			window.showWarningMessage.mockResolvedValue('Delete Branch');
 
 			const treeArg = { branch: { name: '/main/old', isCurrent: false } };
 			await registeredHandlers[COMMANDS.deleteBranch](treeArg);

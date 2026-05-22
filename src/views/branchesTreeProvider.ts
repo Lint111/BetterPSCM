@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { listBranches, getCurrentBranch } from '../core/workspace';
 import { logError } from '../util/logger';
 import { COMMANDS } from '../constants';
+import { formatRelativeDate } from '../util/dateFormat';
 import type { BranchInfo } from '../core/types';
 
 export class BranchTreeItem {
@@ -18,9 +19,13 @@ export class BranchesTreeProvider implements vscode.TreeDataProvider<BranchTreeI
 
 	getTreeItem(element: BranchTreeItem): vscode.TreeItem {
 		const item = new vscode.TreeItem(element.branch.name, vscode.TreeItemCollapsibleState.None);
+		// P12 (0.5.3): match the SwitchBranch picker — "${relativeDate} · ${owner}".
+		// Absolute date stays in the tooltip below.
+		const relDate = formatRelativeDate(element.branch.date);
+		const dateLabel = relDate || element.branch.date;
 		item.description = element.branch.isCurrent
-			? `${element.branch.owner} · ${element.branch.date} · current`
-			: `${element.branch.owner} · ${element.branch.date}`;
+			? `${dateLabel} · ${element.branch.owner} · current`
+			: `${dateLabel} · ${element.branch.owner}`;
 		item.tooltip = [
 			element.branch.name,
 			`Owner: ${element.branch.owner}`,

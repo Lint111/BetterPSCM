@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { getFileHistory, getBlame } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import { buildPlasticUri } from '../util/uri';
 import { getWorkspaceGuid } from '../api/client';
 import type { FileHistoryEntry } from '../core/types';
@@ -50,9 +51,9 @@ export function registerHistoryCommands(context: vscode.ExtensionContext): void 
 				// vs parent, open the revision, jump to the graph, copy the id.
 				await showHistoryFollowUp(relativePath, picked.entry, picked.parent);
 			} catch (err) {
-				logError('File history failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to get file history: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -93,9 +94,9 @@ export function registerHistoryCommands(context: vscode.ExtensionContext): void 
 					await vscode.window.showTextDocument(doc, { preview: true });
 				});
 			} catch (err) {
-				logError('Annotate failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to annotate file: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

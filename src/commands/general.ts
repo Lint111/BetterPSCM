@@ -5,6 +5,7 @@ import { COMMANDS } from '../constants';
 import { buildPlasticUri, parsePlasticUri } from '../util/uri';
 import { getWorkspaceGuid } from '../api/client';
 import { log, logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import { PLASTIC_URI_SCHEME } from '../constants';
 import { DIFF_CHANGE_TYPES, BULK_OPERATION_THRESHOLD } from '../core/safety';
 import { executeDestructiveRevert, classifyDestructiveFiles, AuditLogger } from '../core/destructiveOps';
@@ -200,9 +201,9 @@ export function registerGeneralCommands(
 					`BetterPSCM: Reverted ${revertResult.reverted.length} file(s).${backupNote}${reimportNote}`,
 				);
 			} catch (err) {
-				logError('revertChange failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`BetterPSCM: Revert failed — ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

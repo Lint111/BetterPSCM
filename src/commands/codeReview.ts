@@ -7,6 +7,7 @@ import { CodeReviewPanel } from '../views/codeReviewPanel';
 import { ReviewSnippetPanel } from '../views/reviewSnippetPanel';
 import { exportReviewAudit } from './reviewAuditExport';
 import { log, logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { CodeReviewsTreeProvider, ReviewTreeItem } from '../views/codeReviewsTreeProvider';
 import type { ReviewCommentsTreeProvider } from '../views/reviewCommentsTreeProvider';
 import type { ReviewNavigationController } from '../providers/reviewNavigationController';
@@ -69,9 +70,9 @@ export function registerCodeReviewCommands(
 					},
 				);
 			} catch (err) {
-				logError('Create code review failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to create review: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -130,11 +131,13 @@ export function registerCodeReviewCommands(
 					},
 				);
 			} catch (err) {
-				logError('Failed to inspect review comments', err);
 				if (err instanceof Error && err.name === 'NotSupportedError') {
 					vscode.window.showWarningMessage('Review comments require the REST API backend. Sign in via "BetterPSCM: Sign In" to use this feature.');
 				} else {
-					vscode.window.showErrorMessage(`Failed to load comments: ${err instanceof Error ? err.message : String(err)}`);
+					showErrorWithOutputAction(
+						`Failed to load comments: ${err instanceof Error ? err.message : String(err)}`,
+						err,
+					);
 				}
 			}
 		}),
@@ -158,8 +161,10 @@ export function registerCodeReviewCommands(
 				const review = await getCodeReview(reviewId);
 				await exportReviewAudit(review, [...resolved]);
 			} catch (err) {
-				logError('Audit export failed', err);
-				vscode.window.showErrorMessage(`Audit export failed: ${err instanceof Error ? err.message : String(err)}`);
+				showErrorWithOutputAction(
+					`Audit export failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
 			}
 		}),
 	);

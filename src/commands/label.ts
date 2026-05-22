@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { createLabel, getCurrentChangesetId } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 
 export function registerLabelCommands(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
@@ -55,9 +56,9 @@ export function registerLabelCommands(context: vscode.ExtensionContext): void {
 
 				vscode.window.showInformationMessage(`Label "${label.name}" created on cs:${changesetId}`);
 			} catch (err) {
-				logError('Create label failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to create label: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

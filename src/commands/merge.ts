@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { listBranches, getCurrentBranch, checkMergeAllowed, executeMerge } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 
 export function registerMergeCommands(
@@ -132,9 +133,9 @@ export function registerMergeCommands(
 
 				await provider.refresh();
 			} catch (err) {
-				logError('Merge failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Merge failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),

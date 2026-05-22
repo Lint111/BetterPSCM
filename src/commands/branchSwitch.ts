@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { switchBranch, fetchWorkspaceStatus, checkinFiles, undoCheckout } from '../core/workspace';
 import { execCm, killActiveChildren } from '../core/cmCli';
 import { log, logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 
 export type SwitchResult = 'switched' | 'cancelled' | 'failed';
 
@@ -87,8 +88,10 @@ export async function safeSwitchBranch(targetBranch: string, poller?: PollingCon
 				);
 				log(`[safeSwitchBranch] checked in ${realChangePaths.length} changes`);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage(`Check-in failed: ${msg}`);
+				showErrorWithOutputAction(
+					`Check-in failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
 				return 'failed';
 			}
 		} else if (choice === 'Shelve & Switch') {
@@ -106,8 +109,10 @@ export async function safeSwitchBranch(targetBranch: string, poller?: PollingCon
 				);
 				vscode.window.showInformationMessage(`Shelved ${realChangePaths.length} change(s). Use "cm shelveset apply" to restore them later.`);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage(`Shelve failed: ${msg}`);
+				showErrorWithOutputAction(
+					`Shelve failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
 				return 'failed';
 			}
 		} else if (choice === 'Switch with Changes') {
@@ -127,8 +132,10 @@ export async function safeSwitchBranch(targetBranch: string, poller?: PollingCon
 				);
 				log(`[safeSwitchBranch] discarded ${realChangePaths.length} changes`);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				vscode.window.showErrorMessage(`Undo failed: ${msg}`);
+				showErrorWithOutputAction(
+					`Undo failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
 				return 'failed';
 			}
 		} else {
@@ -156,8 +163,10 @@ export async function safeSwitchBranch(targetBranch: string, poller?: PollingCon
 		log(`[safeSwitchBranch] switched to "${targetBranch}"`);
 		return 'switched';
 	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		vscode.window.showErrorMessage(`Failed to switch branch: ${msg}`);
+		showErrorWithOutputAction(
+			`Failed to switch branch: ${err instanceof Error ? err.message : String(err)}`,
+			err,
+		);
 		return 'failed';
 	} finally {
 		_switchInProgress = false;

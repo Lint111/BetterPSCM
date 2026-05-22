@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import type { PlasticScmProvider } from '../scm/plasticScmProvider';
 import { COMMANDS } from '../constants';
-import { log, logError } from '../util/logger';
+import { log } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 
 /**
  * Register check-in commands: checkin (staged only) and checkinAll.
@@ -76,8 +77,7 @@ async function performCheckin(provider: PlasticScmProvider, all: boolean): Promi
 			},
 		);
 	} catch (err) {
-		logError('Check-in failed', err);
 		const msg = err instanceof Error ? err.message : 'Unknown error';
-		vscode.window.showErrorMessage(`Check-in failed: ${msg}`);
+		showErrorWithOutputAction(`Check-in failed: ${msg}`, err);
 	}
 }

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { listLockRules, createLockRule, deleteLockRules, releaseLocks, listLocks } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
+import { showErrorWithOutputAction } from '../util/errorToast';
 import type { LockRuleInfo, LockInfo } from '../core/types';
 
 export function registerLockCommands(context: vscode.ExtensionContext): void {
@@ -25,9 +26,9 @@ export function registerLockCommands(context: vscode.ExtensionContext): void {
 					placeHolder: 'Current lock rules',
 				});
 			} catch (err) {
-				logError('List lock rules failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to list lock rules: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -62,28 +63,49 @@ export function registerLockCommands(context: vscode.ExtensionContext): void {
 				const created = await createLockRule(rule);
 				vscode.window.showInformationMessage(`Lock rule "${created.name}" created for pattern "${created.rules}"`);
 			} catch (err) {
-				logError('Create lock rule failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to create lock rule: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
 
 		vscode.commands.registerCommand(COMMANDS.deleteLockRules, async () => {
 			try {
+				// First read the current count so the dialog tells the user
+				// what they're about to wipe (P10, 0.5.3 — destructive dialogs
+				// need explicit count + scope to match cleanStale's template).
+				let count: number | undefined;
+				try {
+					const rules = await listLockRules();
+					count = rules.length;
+				} catch {
+					// If listing fails we still proceed — the dialog just
+					// elides the count rather than blocking the operation.
+				}
+
+				const countText = count === undefined
+					? 'all lock rules'
+					: count === 0
+						? 'all lock rules (none currently configured)'
+						: `all ${count} lock rule${count === 1 ? '' : 's'}`;
 				const confirm = await vscode.window.showWarningMessage(
-					'Delete all lock rules for this organization?',
+					`Delete ${countText} for this organization?\n\n` +
+					`Scope: every repository in the configured organization. Existing\n` +
+					`locks become unenforced and currently-held locks need to be\n` +
+					`released separately via "Release Locks".\n\n` +
+					`This cannot be undone — there's no backup of lock rules.`,
 					{ modal: true },
-					'Delete',
+					'Delete All Rules',
 				);
-				if (confirm !== 'Delete') return;
+				if (confirm !== 'Delete All Rules') return;
 
 				await deleteLockRules();
 				vscode.window.showInformationMessage('All lock rules deleted.');
 			} catch (err) {
-				logError('Delete lock rules failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to delete lock rules: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
@@ -114,9 +136,9 @@ export function registerLockCommands(context: vscode.ExtensionContext): void {
 				await releaseLocks(itemIds, mode.label as 'Delete' | 'Release');
 				vscode.window.showInformationMessage(`${mode.label === 'Release' ? 'Released' : 'Deleted'} ${itemIds.length} lock(s).`);
 			} catch (err) {
-				logError('Release locks failed', err);
-				vscode.window.showErrorMessage(
+				showErrorWithOutputAction(
 					`Failed to release locks: ${err instanceof Error ? err.message : String(err)}`,
+					err,
 				);
 			}
 		}),
