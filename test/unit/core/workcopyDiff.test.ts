@@ -139,7 +139,19 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 	});
 
 	it('throws when base revision content cannot be fetched (cm cat fails)', async () => {
-		mockExecCm.mockResolvedValueOnce({ stdout: '', stderr: 'not found', exitCode: 1 });
+		// Explicitly set a persistent verb-dispatcher: cm wi / cm find return
+		// empty (HEAD-resolution bows out cleanly), cm cat hard-fails. Use a
+		// full mockImplementation so it overrides any prior test's leak —
+		// vi.clearAllMocks() clears call history but NOT implementations, so a
+		// one-time mockResolvedValueOnce here would only intercept the cm wi
+		// call and the persistent impl from a prior mockBaseContent would
+		// happily serve the cm cat with success bytes.
+		mockExecCm.mockImplementation(async (_ctx: unknown, argv: string[]) => {
+			if (argv[0] === 'cat') {
+				return { stdout: '', stderr: 'not found', exitCode: 1 };
+			}
+			return { stdout: '', stderr: '', exitCode: 0 };
+		});
 		writeWorkcopy('foo.txt', 'content\n');
 		await expect(backend.getWorkcopyDiff('foo.txt')).rejects.toThrow(/base revision/);
 	});
