@@ -282,9 +282,12 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		// fallback chain, the eventual cat may be `revid:N` (after a find
 		// revision succeeded) or the direct serverpath:/...#cs:1256.
 		// Either way, the bare `cs:1256` form must NOT have hit cm cat.
-		const cats = mockExecCm.mock.calls.filter((c) => c[0][0] === 'cat');
+		//
+		// NOTE: this file mocks execCmWithContext, whose signature is
+		// (ctx, argv, ...). So c[1] is the argv (not c[0]).
+		const cats = mockExecCm.mock.calls.filter((c) => c[1] && (c[1] as string[])[0] === 'cat');
 		expect(cats.length).toBeGreaterThan(0);
-		const bareCsCat = cats.find((c) => c[0].includes('cs:1256'));
+		const bareCsCat = cats.find((c) => (c[1] as string[]).includes('cs:1256'));
 		expect(bareCsCat, 'getFileContent must NOT pass bare cs:N to cm cat — it cats the whole changeset').toBeUndefined();
 	});
 });
