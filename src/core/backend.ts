@@ -226,6 +226,19 @@ export interface PlasticBackend {
 	getMergeContributors(path: string): Promise<MergeContributors>;
 
 	/**
+	 * F17 (D4, 0.7.0): per-hunk resolution decisions for a single file
+	 * from the most recent merge. Returned in source order — `[{lineStart,
+	 * lineEnd, source}, …]` where source ∈ 'src' | 'dst' | 'merged' | 'base'
+	 * | 'unknown'. Empty array when the path was touched but cm emitted no
+	 * recognisable contributor lines (older cm versions, or strategies
+	 * that don't produce per-hunk output like keepSource/keepDestination
+	 * where the resolution is trivially wholesale-file).
+	 *
+	 * Throws when no merge record exists or the path isn't tracked.
+	 */
+	getMergeHunks(path: string): Promise<import('./types').MergeHunk[]>;
+
+	/**
 	 * Abort the most recent merge: take a backup, create a subtractive merge
 	 * to revert its effect, and clear the pending-merge record. Throws when
 	 * no pending merge exists.

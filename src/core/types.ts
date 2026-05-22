@@ -382,6 +382,14 @@ export interface MergeResult {
 	 * meaningful, or when strategy was threeWayAuto/manual.
 	 */
 	discardedSideWarning?: string;
+	/**
+	 * F17 (D4, 0.7.0): per-file hunk-level resolution decisions captured
+	 * from cm merge `--printcontributors`. Keyed by the path's normalized
+	 * server-relative form (matches MergeConflictInfo.path). Empty `[]`
+	 * when cm reported no per-hunk data for that path. Field absent
+	 * entirely when no --printcontributors output was parsed.
+	 */
+	mergeHunksByPath?: Record<string, MergeHunk[]>;
 }
 
 /**
@@ -453,6 +461,31 @@ export interface PendingMergeStatus {
 	 * AND such files exist — i.e. the workspace has untracked merge state.
 	 */
 	untrackedMergeFiles?: string[];
+}
+
+/**
+ * F17 (D4, 0.7.0): a single hunk-level resolution decision from cm merge
+ * `--printcontributors` output. Captured during executeMerge and persisted
+ * into `.plastic/bpscm/last-merge.json` so callers can inspect per-line
+ * decisions after the merge committed — without re-running cm or doing a
+ * manual visual diff against both contributors.
+ *
+ *   - `lineStart` / `lineEnd` — 1-based inclusive line range in the final
+ *     merged file. cm sometimes reports only `lineStart` (single-line hunk);
+ *     in that case `lineEnd === lineStart`.
+ *   - `source` — which contributor the engine kept for this hunk:
+ *       'src'    — took source-branch lines wholesale
+ *       'dst'    — kept destination-branch lines
+ *       'merged' — Plastic's 3-way text engine produced new content
+ *       'base'   — both sides removed the lines; kept ancestor (rare)
+ *       'unknown'— cm reported a marker we didn't recognise
+ */
+export interface MergeHunk {
+	lineStart: number;
+	lineEnd: number;
+	source: 'src' | 'dst' | 'merged' | 'base' | 'unknown';
+	/** Verbatim contributor token from cm's output, for debugging when source='unknown'. */
+	rawSource?: string;
 }
 
 /**

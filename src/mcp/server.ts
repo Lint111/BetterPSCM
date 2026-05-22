@@ -873,6 +873,45 @@ files themselves — that's bpscm_abort_merge's job.`,
 	},
 );
 
+// bpscm_get_merge_hunks — D4 / F17: per-hunk resolution decisions for one file.
+server.registerTool(
+	'bpscm_get_merge_hunks',
+	{
+		title: 'Get Merge Hunks',
+		description: `Return per-hunk resolution decisions for ONE file from the most recent
+merge. Captured during executeMerge via 'cm merge --printcontributors' and
+persisted into .plastic/bpscm/last-merge.json.
+
+Each hunk:
+  { lineStart, lineEnd, source }
+where source ∈
+  'src'     — took source-branch lines wholesale
+  'dst'     — kept destination-branch lines
+  'merged'  — Plastic's 3-way text engine produced new content
+  'base'    — both sides removed the lines; kept ancestor (rare)
+  'unknown' — cm reported a marker we didn't recognise (rawSource populated)
+
+Returns an empty array when the path was touched but no per-hunk data
+exists — that happens for keepSource/keepDestination strategies (wholesale-
+file takes, not hunk-level), or older cm versions that don't emit
+contributor lines. Throws when no merge record exists or the path isn't
+tracked. Pair with bpscm_get_merge_contributors for the file-level
+revspecs and bpscm_workcopy_diff(path, against: 'mergeSrc' | 'mergeDst')
+for byte-level inspection.`,
+		inputSchema: z.object({
+			path: z.string().describe('Path of the merge-touched file. Server-relative or workspace-relative; matched with case-insensitive suffix logic.'),
+		}),
+	},
+	async ({ path }) => {
+		try {
+			const hunks = await backend().getMergeHunks(path);
+			return jsonResult({ path, hunks });
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
 // bpscm_get_merge_contributors — Structured contributor info for a single conflict.
 server.registerTool(
 	'bpscm_get_merge_contributors',

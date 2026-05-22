@@ -76,10 +76,25 @@ interface ParsedEvent {
 		| 'doDeleted'     // DO_DELETED|<abs-path>         — workspace-merge: file deleted
 		| 'changeset'     // CHANGESET|cs:N@<branch>@<repo> — merge-to: server-side commit result
 		| 'fsProt'        // FSPROT|... (directory protection / reservation)
+		| 'contributor'   // F17/D4: CONTRIB|<path>|<startLine>|<endLine>|<source>  (or HUNK / MERGE_HUNK)
 		| 'unknown';      // Recognized line shape but unrecognized verb
 	fields: string[];
 	raw: string;
 }
+
+/**
+ * Verbs cm uses for per-hunk contributor reporting on --printcontributors.
+ * Recognised defensively — cm has shipped multiple shapes across versions;
+ * we accept any of these and let `parseContributorLine` decide if the
+ * fields parse cleanly.
+ */
+const CONTRIBUTOR_VERBS = new Set([
+	'CONTRIB',
+	'CONTRIBUTOR',
+	'HUNK',
+	'MERGE_HUNK',
+	'FILE_HUNK',
+]);
 
 const HELP_BANNER_MARKERS = [
 	/^Usage:/m,
@@ -143,11 +158,58 @@ export function tokenizeMergeOutput(stdout: string, stderr: string): ParsedEvent
 				events.push({ kind: 'fsProt', fields, raw: line });
 				break;
 			default:
-				events.push({ kind: 'unknown', fields, raw: line });
+				if (CONTRIBUTOR_VERBS.has(verb)) {
+					events.push({ kind: 'contributor', fields, raw: line });
+				} else {
+					events.push({ kind: 'unknown', fields, raw: line });
+				}
 				break;
 		}
 	}
 	return events;
+}
+
+/**
+ * Parse a contributor event's fields into a (path, MergeHunk) pair. Returns
+ * undefined when the fields don't match a shape we recognise — the caller
+ * silently skips and the per-hunk surface degrades gracefully.
+ *
+ * Expected shapes (any of):
+ *   CONTRIB|<path>|<startLine>|<endLine>|<source>
+ *   HUNK|<path>|<startLine>|<endLine>|<source>
+ *   MERGE_HUNK|<path>|<startLine>|<endLine>|<source>
+ *
+ * `<source>` is mapped tolerantly: any token containing "src" / "source"
+ * → 'src', "dst" / "dest" → 'dst', "merge" / "3way" → 'merged', "base"
+ * / "ancestor" → 'base'. Anything else stays 'unknown' with `rawSource`
+ * populated for debugging.
+ */
+import type { MergeHunk as MergeHunkType } from './types';
+
+export function parseContributorLine(fields: string[]): { path: string; hunk: MergeHunkType } | undefined {
+	if (fields.length < 4) return undefined;
+	const path = fields[1]?.trim();
+	if (!path) return undefined;
+	const startRaw = fields[2]?.trim();
+	const endRaw = fields[3]?.trim();
+	const sourceRaw = fields[4]?.trim() ?? '';
+
+	const lineStart = Number.parseInt(startRaw, 10);
+	if (!Number.isFinite(lineStart) || lineStart <= 0) return undefined;
+	let lineEnd = Number.parseInt(endRaw, 10);
+	if (!Number.isFinite(lineEnd) || lineEnd <= 0) lineEnd = lineStart;
+
+	const lower = sourceRaw.toLowerCase();
+	let source: MergeHunkType['source'] = 'unknown';
+	if (/(^|[^a-z])(src|source)([^a-z]|$)/.test(lower)) source = 'src';
+	else if (/(dst|dest)/.test(lower)) source = 'dst';
+	else if (/(merge|3way|threeway)/.test(lower)) source = 'merged';
+	else if (/(base|ancestor)/.test(lower)) source = 'base';
+
+	const hunk: MergeHunkType = source === 'unknown'
+		? { lineStart, lineEnd, source, rawSource: sourceRaw }
+		: { lineStart, lineEnd, source };
+	return { path, hunk };
 }
 
 /** Map the APPLY op token to our diff-type vocabulary. */
@@ -280,6 +342,7 @@ export function parseMergeExecute(
 
 	const conflictsByPath = new Map<string, MergeConflictInfo>();
 	const mergedPathsSet = new Set<string>();
+	const hunksByPath = new Map<string, MergeHunkType[]>();
 	let changesetIdFromEvent: number | undefined;
 
 	// First pass — collect every FILE_CONFLICT, DO_*, and CHANGESET event.
@@ -321,6 +384,18 @@ export function parseMergeExecute(
 				const text = ev.fields[1] ?? '';
 				const m = text.match(/cs:(\d+)/);
 				if (m) changesetIdFromEvent = parseInt(m[1], 10);
+				break;
+			}
+			case 'contributor': {
+				// F17 (D4, 0.7.0): cm --printcontributors emits per-hunk
+				// resolution decisions. Bucket by path so callers can
+				// inspect line-level decisions post-merge.
+				const parsed = parseContributorLine(ev.fields);
+				if (parsed) {
+					const list = hunksByPath.get(parsed.path) ?? [];
+					list.push(parsed.hunk);
+					hunksByPath.set(parsed.path, list);
+				}
 				break;
 			}
 			default:
@@ -392,12 +467,18 @@ export function parseMergeExecute(
 		);
 	}
 
-	return {
+	const result: MergeResult = {
 		changesetId,
 		conflicts,
 		autoResolved,
 		mergedPaths: Array.from(mergedPathsSet),
 	};
+	if (hunksByPath.size > 0) {
+		const out: Record<string, MergeHunkType[]> = {};
+		for (const [path, hunks] of hunksByPath) out[path] = hunks;
+		result.mergeHunksByPath = out;
+	}
+	return result;
 }
 
 /**

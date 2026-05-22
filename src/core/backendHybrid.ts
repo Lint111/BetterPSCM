@@ -16,6 +16,9 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'getMergeContributors', 'abortMerge',
 	// D2 (0.7.0) — F18: uncommitted-merge clear is CLI-only (workspace state).
 	'clearUncommittedMerge',
+	// D4 (0.7.0) — F17: per-hunk resolution is read from the local
+	// .plastic/bpscm/last-merge.json record. REST has no equivalent.
+	'getMergeHunks',
 	// C5 — workcopy diff needs local disk + cm cat
 	'getWorkcopyDiff',
 	// C6 F12 — range query implemented only on CLI

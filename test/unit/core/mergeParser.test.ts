@@ -216,3 +216,83 @@ describe('parseMergeExecute', () => {
 		expect(result.changesetId).toBe(42);
 	});
 });
+
+// F17 (D4, 0.7.0): cm merge --printcontributors emits per-hunk resolution
+// decisions. Parser must bucket them into mergeHunksByPath without
+// disturbing the existing FILE_CONFLICT / DO_* handling.
+describe('parseMergeExecute — F17 per-hunk contributors', () => {
+	it('parses CONTRIB lines and buckets by path', () => {
+		const stdout = [
+			'FILE_CONFLICT|/foo.cs|10|20|30|1',
+			'CONTRIB|/foo.cs|100|115|src',
+			'CONTRIB|/foo.cs|200|205|dst',
+			'CONTRIB|/foo.cs|330|330|merged',
+			'CHANGESET|cs:99@/main/feat@repo@srv',
+		].join('\n');
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		expect(result.mergeHunksByPath).toBeDefined();
+		const hunks = result.mergeHunksByPath!['/foo.cs'];
+		expect(hunks).toBeDefined();
+		expect(hunks).toHaveLength(3);
+		expect(hunks[0]).toEqual({ lineStart: 100, lineEnd: 115, source: 'src' });
+		expect(hunks[1]).toEqual({ lineStart: 200, lineEnd: 205, source: 'dst' });
+		expect(hunks[2]).toEqual({ lineStart: 330, lineEnd: 330, source: 'merged' });
+	});
+
+	it('accepts HUNK and MERGE_HUNK verbs in addition to CONTRIB', () => {
+		const stdout = [
+			'HUNK|/a.cs|1|10|src',
+			'MERGE_HUNK|/b.cs|5|5|dst',
+		].join('\n');
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		expect(result.mergeHunksByPath!['/a.cs'][0].source).toBe('src');
+		expect(result.mergeHunksByPath!['/b.cs'][0].source).toBe('dst');
+	});
+
+	it('falls back to lineEnd=lineStart for single-line hunks (missing end field)', () => {
+		const stdout = 'CONTRIB|/foo.cs|42||merged';
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		const hunks = result.mergeHunksByPath!['/foo.cs'];
+		expect(hunks[0]).toEqual({ lineStart: 42, lineEnd: 42, source: 'merged' });
+	});
+
+	it('maps source tolerantly — "destination" → "dst", "ancestor" → "base", "3way" → "merged"', () => {
+		const stdout = [
+			'CONTRIB|/foo.cs|1|1|destination',
+			'CONTRIB|/foo.cs|2|2|ancestor',
+			'CONTRIB|/foo.cs|3|3|3way',
+		].join('\n');
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		const hunks = result.mergeHunksByPath!['/foo.cs'];
+		expect(hunks.map((h) => h.source)).toEqual(['dst', 'base', 'merged']);
+	});
+
+	it('keeps rawSource when cm emits an unrecognised contributor token', () => {
+		const stdout = 'CONTRIB|/foo.cs|1|1|x-snowflake-resolver';
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		const hunks = result.mergeHunksByPath!['/foo.cs'];
+		expect(hunks[0].source).toBe('unknown');
+		expect(hunks[0].rawSource).toBe('x-snowflake-resolver');
+	});
+
+	it('omits mergeHunksByPath entirely when no contributor lines are present', () => {
+		const stdout = [
+			'APPLY|ADD|/foo',
+			'CHANGESET|cs:42@/main@repo@srv',
+		].join('\n');
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		expect(result.mergeHunksByPath).toBeUndefined();
+	});
+
+	it('silently skips malformed contributor lines (missing path / bad line numbers)', () => {
+		const stdout = [
+			'CONTRIB||10|15|src',       // empty path
+			'CONTRIB|/foo.cs|abc|10|src', // non-numeric lineStart
+			'CONTRIB|/foo.cs|10|20|src',  // valid → kept
+		].join('\n');
+		const result = parseMergeExecute(stdout, '', 0, 'threeWayAuto');
+		const hunks = result.mergeHunksByPath?.['/foo.cs'];
+		expect(hunks).toHaveLength(1);
+		expect(hunks![0].lineStart).toBe(10);
+	});
+});

@@ -1534,6 +1534,13 @@ export class CliBackend implements PlasticBackend {
 		}
 
 		const args = ['merge', sourceBranch, '--to=' + targetBranch, '--merge'];
+		// F17 (D4, 0.7.0): ask cm to emit per-hunk contributor lines so we
+		// can persist them into the merge record. Non-destructive — the flag
+		// only adds output; older cm versions that don't recognise it will
+		// either ignore it or emit a banner (in which case the existing
+		// parser surfaces no contributor events and the surface degrades
+		// gracefully to "no per-hunk data").
+		args.push('--printcontributors');
 		if (comment) args.push(`-c=${comment}`);
 
 		// Map strategy to Plastic's conflict-resolution flags.
@@ -1589,6 +1596,9 @@ export class CliBackend implements PlasticBackend {
 				conflicts: mergeResult.conflicts,
 				autoResolved: mergeResult.autoResolved,
 				mergedPaths: mergeResult.mergedPaths,
+				...(mergeResult.mergeHunksByPath
+					? { mergeHunksByPath: mergeResult.mergeHunksByPath }
+					: {}),
 			});
 		}
 
@@ -1748,6 +1758,32 @@ export class CliBackend implements PlasticBackend {
 			throw new Error('Cannot clear pending merge: workspace root unknown.');
 		}
 		await clearPendingMerge(root);
+	}
+
+	async getMergeHunks(path: string): Promise<import('./types').MergeHunk[]> {
+		const record = await this.getPendingMerge();
+		if (!record) {
+			throw new Error('No pending merge record found. Run executeMerge first.');
+		}
+		const all = [...record.conflicts, ...record.autoResolved];
+		const norm = (p: string): string => p.toLowerCase().replace(/\\/g, '/');
+		const target = norm(path);
+		const match = all.find((c) =>
+			norm(c.path) === target || norm(c.path).endsWith('/' + target) || target.endsWith('/' + norm(c.path)),
+		);
+		if (!match) {
+			throw new Error(`No conflict tracked for path "${path}" in the most recent merge. Available: ${all.map((c) => c.path).join(', ') || '(none)'}`);
+		}
+		// Hunks are persisted keyed by the same path string the parser saw.
+		// Try direct lookup, then case-insensitive scan, before giving up.
+		const hunks = record.mergeHunksByPath?.[match.path];
+		if (hunks) return hunks;
+		if (record.mergeHunksByPath) {
+			for (const [key, list] of Object.entries(record.mergeHunksByPath)) {
+				if (norm(key) === norm(match.path)) return list;
+			}
+		}
+		return [];
 	}
 
 	async getMergeContributors(path: string): Promise<MergeContributors> {

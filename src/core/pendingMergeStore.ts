@@ -29,7 +29,7 @@
 import { readFile, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { dirname, join } from 'path';
 import { log, logError } from '../util/logger';
-import type { MergeConflictInfo, MergeStrategy } from './types';
+import type { MergeConflictInfo, MergeHunk, MergeStrategy } from './types';
 
 /** Bumped when the on-disk shape changes incompatibly. */
 const STORE_VERSION = 1;
@@ -51,6 +51,15 @@ export interface PendingMergeRecord {
 	conflicts: MergeConflictInfo[];      // unresolved at write time
 	autoResolved: MergeConflictInfo[];   // auto-resolved at write time
 	mergedPaths: string[];               // every touched path the engine reported
+	/**
+	 * F17 (D4, 0.7.0): per-file hunk-level resolution decisions parsed
+	 * from cm merge `--printcontributors`. Keyed by the normalized
+	 * server-relative path. Absent when --printcontributors emitted no
+	 * recognised contributor lines (older cm versions, or strategies
+	 * that didn't produce per-hunk output like keepSource/keepDestination
+	 * where the resolution is trivially wholesale-file).
+	 */
+	mergeHunksByPath?: Record<string, MergeHunk[]>;
 }
 
 function storePath(workspaceRoot: string): string {
