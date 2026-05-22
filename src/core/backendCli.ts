@@ -340,33 +340,77 @@ export class CliBackend implements PlasticBackend {
 	async getFileContent(revSpec: string): Promise<Uint8Array | undefined> {
 		log(`[getFileContent] revSpec=${revSpec}`);
 
-		// Check if this is a serverpath#cs:N format (from history graph diff)
+		// 1) serverpath:/path#cs:N — history graph and changeset diff views.
 		const csMatch = revSpec.match(/^serverpath:(.+)#cs:(\d+)$/);
 		if (csMatch) {
 			const serverPath = csMatch[1];
 			const csId = csMatch[2];
-
-			// Resolve revision ID via cm find revision, then cm cat revid:N
-			const revId = await this.resolveRevisionId(serverPath, csId);
-			if (revId) {
-				return this.catRevision(`revid:${revId}`, serverPath);
-			}
-
-			// Fallback: try cm cat with raw revspec
-			return this.catRevision(revSpec, serverPath);
+			return this.catAtChangeset(serverPath, csId);
 		}
 
-		// Bare serverpath: without revision qualifier (from quick diff fallback).
-		// Convert to workspace-relative path so cm cat resolves the loaded base revision.
+		// 2) Bare serverpath:/path — SCM panel diff (quick-diff base side).
+		// cm cat <path> with no revspec returns the working copy on most
+		// Plastic versions — which would make the diff show identical sides.
+		// Resolve workspace HEAD and cat at THAT changeset so we get the
+		// loaded base revision, not the current edits.
 		const bareServerPath = revSpec.match(/^serverpath:\/(.+)$/);
 		if (bareServerPath) {
 			const relativePath = bareServerPath[1];
-			log(`[getFileContent] bare serverpath → using workspace-relative path: ${relativePath}`);
+			const head = await this.getCurrentChangesetId();
+			if (head !== undefined) {
+				log(`[getFileContent] bare serverpath → resolving HEAD cs:${head} for ${relativePath}`);
+				const fromHead = await this.catAtChangeset('/' + relativePath, String(head));
+				if (fromHead && fromHead.length > 0) return fromHead;
+				log(`[getFileContent] HEAD-based fetch returned empty, falling back to bare cm cat`);
+			}
+			// Last-resort fallback — bare path. Works for files whose base
+			// is identical to the working copy (no local edits) but produces
+			// an empty diff for files with local changes.
 			return this.catRevision(relativePath, relativePath);
 		}
 
-		// Direct revspec (e.g. revid:N from quick diff)
+		// 3) Direct revspec (e.g. revid:N, br:..., from quick diff fallback)
 		return this.catRevision(revSpec, revSpec);
+	}
+
+	/**
+	 * Fetch a file's bytes at a specific changeset, trying multiple cm forms
+	 * in priority order. Plastic's "stable" path is `revid:N` resolved via
+	 * `cm find revision` — but that query is sensitive to the exact item-path
+	 * format the repo uses, and silently returns no rows when off. The
+	 * direct `cm cat serverpath:/path#cs:N` form works on some cm versions
+	 * but not all. Trying them in order gives us the best of both.
+	 *
+	 * Returns the byte content or undefined when every strategy failed.
+	 */
+	private async catAtChangeset(serverPath: string, csId: string): Promise<Uint8Array | undefined> {
+		// Strategy 1 — resolve revid via cm find revision, cat revid:N. Most
+		// portable when the path-match succeeds; rejects with empty stdout
+		// when it doesn't.
+		const revId = await this.resolveRevisionId(serverPath, csId);
+		if (revId) {
+			log(`[catAtChangeset] revid:${revId} (cs=${csId}, path=${serverPath})`);
+			const bytes = await this.catRevision(`revid:${revId}`, serverPath);
+			if (bytes && bytes.length > 0) return bytes;
+		}
+
+		// Strategy 2 — direct revspec. cm cat accepts
+		// `serverpath:/path#cs:N`; the leading-slash form is what the
+		// graph view sends us. Try both with and without to survive
+		// canonicalisation drift between Plastic versions.
+		const normalized = serverPath.startsWith('/') ? serverPath : '/' + serverPath;
+		const revSpecs = [
+			`serverpath:${normalized}#cs:${csId}`,
+			`serverpath:${normalized.substring(1)}#cs:${csId}`,
+		];
+		for (const rs of revSpecs) {
+			log(`[catAtChangeset] direct revspec: ${rs}`);
+			const bytes = await this.catRevision(rs, serverPath);
+			if (bytes && bytes.length > 0) return bytes;
+		}
+
+		log(`[catAtChangeset] all strategies failed for cs=${csId} path=${serverPath}`);
+		return undefined;
 	}
 
 	/**
@@ -452,25 +496,51 @@ export class CliBackend implements PlasticBackend {
 	 */
 	private async resolveRevisionId(serverPath: string, csId: string): Promise<string | undefined> {
 		const escapedPath = serverPath.replace(/'/g, "''");
-		// Normalise: strip leading slash for item queries (known working combo)
-		const itemPath = escapedPath.startsWith('/') ? escapedPath.substring(1) : escapedPath;
+		// cm's `item` field stores file paths in a canonical form that varies
+		// across Plastic versions and repo configs — sometimes with the
+		// leading slash, sometimes without. We try both variants so a single
+		// query format mismatch doesn't silently break the whole diff view.
+		// Variants are ordered by likelihood (no-leading-slash first because
+		// that was the "known working" form per prior CLAUDE.md notes).
+		const stripped = escapedPath.startsWith('/') ? escapedPath.substring(1) : escapedPath;
+		const withSlash = escapedPath.startsWith('/') ? escapedPath : '/' + escapedPath;
+		const itemVariants = stripped === withSlash ? [stripped] : [stripped, withSlash];
 
-		// 1. Exact match: file was modified in this changeset
-		const exact = await this.queryRevisionId(
-			`where changeset=${csId} and item='${itemPath}'`,
-		);
-		if (exact) {
-			log(`[resolveRevisionId] exact match cs=${csId} → revid:${exact}`);
-			return exact;
+		for (const itemPath of itemVariants) {
+			// 1. Exact match: file was modified in this changeset.
+			const exact = await this.queryRevisionId(
+				`where changeset=${csId} and item='${itemPath}'`,
+			);
+			if (exact) {
+				log(`[resolveRevisionId] exact match cs=${csId} item='${itemPath}' → revid:${exact}`);
+				return exact;
+			}
+
+			// 2. Latest revision of this file at or before this changeset.
+			const latest = await this.queryRevisionId(
+				`where changeset<=${csId} and item='${itemPath}' order by changeset desc limit 1`,
+			);
+			if (latest) {
+				log(`[resolveRevisionId] latest<=cs:${csId} item='${itemPath}' → revid:${latest}`);
+				return latest;
+			}
 		}
 
-		// 2. Latest revision of this file at or before this changeset
-		const latest = await this.queryRevisionId(
-			`where changeset<=${csId} and item='${itemPath}' order by changeset desc limit 1`,
-		);
-		if (latest) {
-			log(`[resolveRevisionId] latest<=cs:${csId} → revid:${latest}`);
-			return latest;
+		// 3. Suffix fallback — match by file name only with `item like '%/<basename>'`.
+		// Less precise but rescues cases where the stored `item` includes a
+		// repo-side prefix we don't know about (e.g. `code/main/Foo.cs` while
+		// the workspace sees `Foo.cs`). Only used after exact-match variants
+		// failed so we don't accidentally pick a different file with the
+		// same name when an exact match exists.
+		const basename = serverPath.split('/').pop()?.replace(/'/g, "''");
+		if (basename && basename.length > 0) {
+			const fuzzy = await this.queryRevisionId(
+				`where changeset<=${csId} and item like '%/${basename}' order by changeset desc limit 1`,
+			);
+			if (fuzzy) {
+				log(`[resolveRevisionId] fuzzy suffix cs<=${csId} basename='${basename}' → revid:${fuzzy}`);
+				return fuzzy;
+			}
 		}
 
 		log(`[resolveRevisionId] all attempts failed for cs=${csId} path=${serverPath}`);
@@ -1180,6 +1250,18 @@ export class CliBackend implements PlasticBackend {
 	// silently degraded for non-ASCII files. Unified through catRevision so
 	// both call sites benefit from the `--file=<temp>` round trip.
 	async getBaseRevisionContent(path: string): Promise<Buffer | null> {
+		// Resolve workspace HEAD and cat at that changeset so we get the
+		// loaded base — `cm cat <path>` with no revspec returns the working
+		// copy on cm versions where `item` is normalised differently, which
+		// silently corrupts backups (post-revert restore would write back the
+		// post-edit content, not the base). Falls back to bare cat only when
+		// HEAD resolution fails entirely.
+		const head = await this.getCurrentChangesetId();
+		if (head !== undefined) {
+			const serverPath = path.startsWith('/') ? path : '/' + path;
+			const fromHead = await this.catAtChangeset(serverPath, String(head));
+			if (fromHead && fromHead.length > 0) return Buffer.from(fromHead);
+		}
 		const bytes = await this.catRevision(path, path);
 		return bytes ? Buffer.from(bytes) : null;
 	}
