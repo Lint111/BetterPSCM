@@ -243,4 +243,48 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		await expect(backend.getWorkcopyDiff('foo.cs', 'mergeSrc'))
 			.rejects.toThrow(/not tracked in the most recent merge/);
 	});
+
+	// F22 (D3, 0.7.0): MergeConflictInfo stores src/dst as bare `cs:N` strings.
+	// Pre-fix, getFileContent('cs:1256') went to `cm cat cs:1256` which cats
+	// the WHOLE CHANGESET, not a specific file — call failed with "Could not
+	// fetch cs:1256". The fix wraps cs:N → serverpath:/<conflict.path>#cs:N
+	// before the fetch.
+	it('F22 — wraps a bare cs:N revspec into serverpath:/<path>#cs:N before fetch', async () => {
+		const { writePendingMerge } = await import('../../../src/core/pendingMergeStore');
+		await writePendingMerge(workspaceRoot, {
+			sourceBranch: '/main/development',
+			targetBranch: '/main/development/task 897 - RMB stops working',
+			strategy: 'keepSource',
+			changesetId: 1349,
+			conflicts: [],
+			autoResolved: [{
+				path: '/Assets/Scripts/Player/MonoBehaviours/UCC.cs',
+				conflictIndex: 0,
+				srcRevSpec: 'cs:1338',
+				dstRevSpec: 'cs:1256',
+				baseRevSpec: 'cs:1200',
+				resolution: 'source',
+			}],
+			mergedPaths: ['/Assets/Scripts/Player/MonoBehaviours/UCC.cs'],
+		});
+
+		writeWorkcopy('Assets/Scripts/Player/MonoBehaviours/UCC.cs', 'merged\n');
+		mockBaseContent('dst content\n');
+
+		const result = await backend.getWorkcopyDiff(
+			'Assets/Scripts/Player/MonoBehaviours/UCC.cs',
+			'mergeDst',
+		);
+		expect(result.against).toBe('mergeDst');
+		expect(result.comparisonRevSpec).toBe('cs:1256');
+		// Verify the wrapped revspec hit cm — at least one cat call should
+		// have used the serverpath:/...#cs:1256 form. With my catAtChangeset
+		// fallback chain, the eventual cat may be `revid:N` (after a find
+		// revision succeeded) or the direct serverpath:/...#cs:1256.
+		// Either way, the bare `cs:1256` form must NOT have hit cm cat.
+		const cats = mockExecCm.mock.calls.filter((c) => c[0][0] === 'cat');
+		expect(cats.length).toBeGreaterThan(0);
+		const bareCsCat = cats.find((c) => c[0].includes('cs:1256'));
+		expect(bareCsCat, 'getFileContent must NOT pass bare cs:N to cm cat — it cats the whole changeset').toBeUndefined();
+	});
 });

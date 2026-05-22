@@ -270,6 +270,18 @@ export interface MergeConflictInfo {
 	dstRevSpec: string;
 	baseRevSpec?: string;
 	resolution: MergeConflictResolution;
+	/**
+	 * F24 (D3, 0.7.0): true when the wholesale-take (`keepSource` /
+	 * `keepDestination`) dropped a side that had real changes compared to
+	 * the common ancestor. Helps callers spot "we silently discarded the
+	 * 897-branch HasSingleton guards" without a manual cm cat round-trip.
+	 *
+	 * Computed conservatively: any `keepSource` / `keepDestination` autoResolve
+	 * with a `baseRevSpec` that differs from the discarded side's revspec
+	 * marks this true. When unknown (no baseRevSpec, or the parser couldn't
+	 * tell), the field is omitted entirely.
+	 */
+	discardedSideHasDelta?: boolean;
 }
 
 /**
@@ -360,6 +372,16 @@ export interface MergeResult {
 	 * workspace base is advanced manually.
 	 */
 	workspaceStateWarning?: string;
+	/**
+	 * F24 (D3, 0.7.0): populated when `mergeStrategy` was `keepSource` or
+	 * `keepDestination` AND at least one `autoResolved` entry has
+	 * `discardedSideHasDelta: true` (i.e. the dropped side had real changes
+	 * vs the ancestor). The exact wording lists the count + a hint to
+	 * inspect with `bpscm_workcopy_diff(path, against: 'mergeDst' | 'mergeSrc')`
+	 * post-merge. Absent when the wholesale-take didn't drop anything
+	 * meaningful, or when strategy was threeWayAuto/manual.
+	 */
+	discardedSideWarning?: string;
 }
 
 /**

@@ -131,6 +131,22 @@ export function registerMergeCommands(
 					);
 				}
 
+				// F24 (D3, 0.7.0): when keepSource/Destination dropped real
+				// content, raise it explicitly — "auto-resolved" hides the
+				// wholesale-take behavior in the toast. View Pending Merge
+				// is right next door, so the user can drill into each file
+				// with Diff vs Source / Diff vs Destination immediately.
+				if (result.discardedSideWarning) {
+					const viewAction = 'View Pending Merge';
+					const choice = await vscode.window.showWarningMessage(
+						result.discardedSideWarning,
+						viewAction,
+					);
+					if (choice === viewAction) {
+						await vscode.commands.executeCommand('bpscm.pendingMergeView.focus');
+					}
+				}
+
 				// D1 / F23 (0.7.0): when the post-merge workspace-base advance
 				// failed, the next checkin will throw MERGE_NEEDED. Surface a
 				// dedicated warning with a "Show Recovery" button so the user

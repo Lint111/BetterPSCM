@@ -177,14 +177,17 @@ Set detect_stale=true to run SHA-256 content comparison and accurately flag CO a
 
 Set includeRecentMerge=true to augment the result with files touched by the most recent merge that cm omits from status (F6 fix — destination-bias auto-resolved files are otherwise invisible). Augmented entries carry a "mergeOrigin" field set to "mergedClean" (touched but not in cm status) or "mergedAutoResolved" (in cm status AND was a tracked conflict).
 
+levelOfDetail (F21 / D3, 0.7.0): "summary" (default when includeRecentMerge=true) caps the changes array at the first 200 entries and returns counts in 'changesCountByType' / 'totalCount' / '_summary' fields when the augmented set would overflow the tool-output token limit. "full" forces the complete list regardless. When includeRecentMerge=false this parameter is ignored — plain cm status is already small.
+
 TIP: Use detect_stale=true before staging/checkin to avoid commit failures from stale files.`,
 		inputSchema: z.object({
 			showPrivate: z.boolean().optional().describe('Include unversioned files (default: true)'),
 			detect_stale: z.boolean().optional().describe('Run cm diff to accurately detect stale CH files. Adds ~1s but prevents checkin failures. (default: false)'),
 			includeRecentMerge: z.boolean().optional().describe('Augment status with files touched by the most recent merge that cm omits (F6 fix). (default: false)'),
+			levelOfDetail: z.enum(['summary', 'full']).optional().describe('Response size cap for large merge audits (F21). "summary" (default when includeRecentMerge=true) returns the first 200 entries + counts. "full" returns everything.'),
 		}),
 	},
-	async ({ showPrivate, detect_stale, includeRecentMerge }) => {
+	async ({ showPrivate, detect_stale, includeRecentMerge, levelOfDetail }) => {
 		try {
 			const result = await backend().getStatus(showPrivate ?? true, { includeRecentMerge: includeRecentMerge ?? false });
 
@@ -228,7 +231,29 @@ TIP: Use detect_stale=true before staging/checkin to avoid commit failures from 
 					...(c.mergeOrigin ? { mergeOrigin: c.mergeOrigin } : {}),
 				};
 			});
-			return jsonResult({ branch: await backend().getCurrentBranch(), changes });
+
+			// F21 (D3, 0.7.0): summary-LOD response cap for large merge audits.
+			// includeRecentMerge=true regularly produces 200+ entries on real
+			// merges; the full response then exceeds the tool-output token
+			// limit. Default to 'summary' when includeRecentMerge=true, leave
+			// behavior unchanged otherwise. Callers can force the full
+			// response with levelOfDetail='full'.
+			const branch = await backend().getCurrentBranch();
+			const effectiveLod: 'summary' | 'full' =
+				levelOfDetail ?? (includeRecentMerge ? 'summary' : 'full');
+			const STATUS_LOD_CAP = 200;
+			if (effectiveLod === 'summary' && changes.length > STATUS_LOD_CAP) {
+				const countsByType: Record<string, number> = {};
+				for (const c of changes) countsByType[c.type] = (countsByType[c.type] ?? 0) + 1;
+				return jsonResult({
+					branch,
+					changes: changes.slice(0, STATUS_LOD_CAP),
+					totalCount: changes.length,
+					changesCountByType: countsByType,
+					_summary: `levelOfDetail="summary": showing the first ${STATUS_LOD_CAP} of ${changes.length} entries. Pass levelOfDetail="full" to retrieve them all.`,
+				});
+			}
+			return jsonResult({ branch, changes });
 		} catch (err) {
 			return errorResult(err instanceof Error ? err.message : String(err));
 		}
@@ -614,8 +639,15 @@ Response shapes:
   preview=false → MergeResult: { changesetId, conflicts[], autoResolved[], mergedPaths[] }
 
 Each entry in conflicts[] / autoResolved[] is structured:
-  { path, conflictIndex, srcRevSpec, dstRevSpec, baseRevSpec?, resolution }
+  { path, conflictIndex, srcRevSpec, dstRevSpec, baseRevSpec?, resolution, discardedSideHasDelta? }
 where resolution ∈ 'source' | 'destination' | 'threeWay' | 'manual' | 'unresolved'.
+
+discardedSideHasDelta (F24, 0.7.0): true on autoResolved entries when the
+strategy was keepSource/keepDestination — those are WHOLESALE-FILE takes,
+not hunk-level merges, so the discarded side's edits are gone. Pair with
+the top-level discardedSideWarning, which lists the count + the
+bpscm_workcopy_diff against=mergeDst/mergeSrc command to inspect each
+file's dropped side.
 
 mergedPaths lists EVERY file the merge engine touched — including auto-resolved files
 that 'cm status' does not surface post-merge. Use this list for pre-commit review.

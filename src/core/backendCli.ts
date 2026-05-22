@@ -1323,7 +1323,17 @@ export class CliBackend implements PlasticBackend {
 				);
 			}
 			comparisonRevSpec = against === 'mergeSrc' ? conflict.srcRevSpec : conflict.dstRevSpec;
-			const bytes = await this.getFileContent(comparisonRevSpec);
+			// F22 (D3, 0.7.0): MergeConflictInfo stores src/dst as bare
+			// `cs:N` revspecs. Passing those straight to getFileContent
+			// hits `cm cat cs:N` which cats the WHOLE CHANGESET, not the
+			// specific file — Plastic responds with "Could not fetch
+			// cs:1256" and the call fails. Combine the cs:N with the
+			// conflict's path so we hit catAtChangeset's resolveRevisionId
+			// path instead.
+			const fetchRevSpec = /^cs:\d+$/.test(comparisonRevSpec)
+				? `serverpath:${conflict.path.startsWith('/') ? '' : '/'}${conflict.path}#${comparisonRevSpec}`
+				: comparisonRevSpec;
+			const bytes = await this.getFileContent(fetchRevSpec);
 			if (!bytes) {
 				throw new Error(`Could not fetch ${comparisonRevSpec} for "${conflict.path}".`);
 			}
@@ -1588,6 +1598,33 @@ export class CliBackend implements PlasticBackend {
 		if (unityReimportWarning) mergeResult.unityReimportWarning = unityReimportWarning;
 		if (protectedPathsViolations && protectedPathsViolations.length > 0) {
 			mergeResult.protectedPathsViolations = protectedPathsViolations;
+		}
+
+		// F24 (D3, 0.7.0): when the strategy was a wholesale-take, mark each
+		// autoResolved entry whose discarded side had real content vs the
+		// ancestor. The conservative signal: any conflict the parser surfaced
+		// HAD edits on both sides (else cm wouldn't have flagged it), so a
+		// wholesale take by definition drops one side's edits. Set
+		// discardedSideHasDelta true on every keepSource/keepDestination
+		// autoResolved entry, and surface a top-level warning so the
+		// "auto-resolved" name doesn't read more benignly than reality.
+		if ((strategy === 'keepSource' || strategy === 'keepDestination') && mergeResult.autoResolved.length > 0) {
+			for (const entry of mergeResult.autoResolved) {
+				// Only tag wholesale-take resolutions. threeWay / manual
+				// entries that happen to share an autoResolved bucket would
+				// have already integrated both sides — leave them alone.
+				if (entry.resolution === 'source' || entry.resolution === 'destination') {
+					entry.discardedSideHasDelta = true;
+				}
+			}
+			const droppedCount = mergeResult.autoResolved.filter((e) => e.discardedSideHasDelta).length;
+			if (droppedCount > 0) {
+				const droppedSide = strategy === 'keepSource' ? 'destination' : 'source';
+				const auditFlag = strategy === 'keepSource' ? 'mergeDst' : 'mergeSrc';
+				mergeResult.discardedSideWarning =
+					`${droppedCount} file(s) had ${droppedSide}-side changes discarded by ${strategy} (wholesale-file take, NOT a hunk-level merge). ` +
+					`Review with bpscm_workcopy_diff(path, against: '${auditFlag}') for each entry in autoResolved[] to see what was dropped.`;
+			}
 		}
 
 		// D1 / F23 (0.7.0): when the merge commits a new changeset on the
@@ -2112,10 +2149,23 @@ function parseBranchLine(line: string): BranchInfo | undefined {
 
 function parseStatusLine(line: string, scopedRoot?: string): NormalizedChange | undefined {
 	const typeCode = line.substring(0, 2).trim();
+	// F20 (D3, 0.7.0): cm status emits `LM <percent>% <src> <dst>` info
+	// lines alongside the legitimate move/replace entry — a similarity
+	// marker, NOT a file entry. Pre-fix the canonical-suffix regex
+	// captured `LM 100% c:\old c:\new` straight into the path field
+	// with a bogus `type: 'replaced'`. The real move appears on its own
+	// MV line with sourcePath set; skip the LM marker outright.
+	if (typeCode === 'LM') return undefined;
 	const changeType = CM_CHANGE_TYPE_MAP[typeCode];
 	if (!changeType) return undefined;
 
 	let rest = line.substring(3);
+	if (/^LM \d+%\s/.test(rest)) {
+		// Second-code position emitted an LM marker even though the first
+		// code was a real status (e.g. cm versions that compound RP + LM).
+		// Skip — the legitimate entry is on another line.
+		return undefined;
+	}
 
 	// cm status can emit compound type codes (e.g. "AD LD <path>" for added
 	// then locally deleted, or "MV CO <oldPath> <newPath>" for moved + edited).

@@ -437,4 +437,67 @@ describe('CliBackend.executeMerge', () => {
 			expect(mockExecCm.mock.calls.find((c) => c[0][0] === 'update')).toBeUndefined();
 		});
 	});
+
+	// F24 (D3, 0.7.0): wholesale-take warning + per-entry discardedSideHasDelta.
+	// keepSource/keepDestination silently drops the OTHER side's edits — pre-fix
+	// the autoResolved shape didn't surface that, so a caller could mistake
+	// it for a hunk-level integration.
+	describe('F24 — discardedSideHasDelta + discardedSideWarning', () => {
+		it('tags each keepSource autoResolved entry with discardedSideHasDelta=true', async () => {
+			const stdout = [
+				'FILE_CONFLICT|/UCC.cs|10|20|30|1',
+				'FILE_CONFLICT|/EAI.cs|10|22|30|2',
+				'CHANGESET|cs:99@/main/feat@repo@srv',
+			].join('\n');
+			mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.autoResolved).toHaveLength(2);
+			for (const entry of result.autoResolved) {
+				expect(entry.discardedSideHasDelta).toBe(true);
+			}
+			expect(result.discardedSideWarning).toContain('2 file(s)');
+			expect(result.discardedSideWarning).toContain('destination-side');
+			expect(result.discardedSideWarning).toContain('against: \'mergeDst\'');
+		});
+
+		it('uses source-side wording for keepDestination', async () => {
+			const stdout = [
+				'FILE_CONFLICT|/foo.cs|10|20|30|1',
+				'CHANGESET|cs:99@/main/feat@repo@srv',
+			].join('\n');
+			mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepDestination');
+			expect(result.discardedSideWarning).toContain('source-side');
+			expect(result.discardedSideWarning).toContain('against: \'mergeSrc\'');
+		});
+
+		it('does NOT emit the warning when threeWayAuto cleanly auto-resolved (no wholesale-take)', async () => {
+			// threeWayAuto runs preview first; if there are conflicts it
+			// refuses to execute. To hit the no-conflict path we need a
+			// clean preview followed by a successful execute that produced
+			// no FILE_CONFLICT lines.
+			mockExecCm
+				.mockResolvedValueOnce({ stdout: 'APPLY|ADD|/x.txt\n', stderr: '', exitCode: 0 })
+				.mockResolvedValueOnce({
+					stdout: 'CHANGESET|cs:50@/main/feat@repo@srv\n',
+					stderr: '', exitCode: 0,
+				});
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'threeWayAuto');
+			expect(result.autoResolved).toHaveLength(0);
+			expect(result.discardedSideWarning).toBeUndefined();
+		});
+
+		it('omits the warning when keepSource produced no conflicts (nothing to discard)', async () => {
+			mockExecCm.mockResolvedValue({
+				stdout: 'CHANGESET|cs:60@/main/feat@repo@srv\n',
+				stderr: '', exitCode: 0,
+			});
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.autoResolved).toHaveLength(0);
+			expect(result.discardedSideWarning).toBeUndefined();
+		});
+	});
 });
