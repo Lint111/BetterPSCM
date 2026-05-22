@@ -114,6 +114,28 @@ in-flight merges now has a click path in the SCM sidebar.
   as a QuickPick sorted newest-first, and hands off to the history graph
   on selection.
 
+### W6 (0.5.3 sixth commit)
+
+- **Y1 (polish) — Multi-select titles surface support.** `Stage`, `Unstage`,
+  `Revert Change` → `Stage Selected`, `Unstage Selected`, `Revert Selected`
+  in the command palette + menus. Discoverability for multi-select that
+  already worked but didn't advertise itself.
+- **Y3 (polish) — `Update Workspace` shows per-file progress.** New
+  streaming exec path (`execCmStreaming` in `src/core/cmCli.ts`) emits one
+  callback per stdout line; `backend.updateWorkspace(onProgress)` exposes
+  it through the interface; the UI feeds each touched path into the
+  `withProgress.report({ message })` reporter as `${count} · …/${file}`.
+  No more bare spinner during multi-minute updates.
+- **Y4 (polish) — `Refresh` button shows a busy spinner during the poll.**
+  `bpscm.refresh` now wraps `provider.refresh()` in `withProgress` with
+  `ProgressLocation.SourceControl`, so the user sees the click landed
+  instead of guessing. The provider's `_polling` lock already serialises
+  the actual work — this just communicates it.
+- **Y5 (polish) — `Create Label` pre-fills HEAD as the input value.** This
+  shipped as a side-effect of B3 in W1: `value: head ? String(head) : ''`
+  resolves HEAD via `cm wi` and pre-fills the input so the user can hit
+  Enter without retyping. Marked complete for audit closure.
+
 ### Tests
 
 - New `pendingMergeTreeProvider.test.ts` covers record-present, record-absent
@@ -134,6 +156,12 @@ in-flight merges now has a click path in the SCM sidebar.
   ISO parsing, parse-failure pass-through, future-date fallback, empty input.
 - New `errorToast.test.ts` covers the toast payload, logError forwarding,
   the "View Output" focus action, and the no-error-supplied skip path.
+- New `updateProgressParser.test.ts` covers the `cm update` line parser —
+  bare paths, STATUS / Total / conflict skips, Windows-backslash paths,
+  whitespace tolerance, and the no-slash filename edge.
+- `backendCli.test.ts` gains a streaming-updateWorkspace test that verifies
+  the onProgress callback fires per file and the buffered path is bypassed
+  when streaming is requested.
 
 ## [0.5.2] - 2026-05-22
 

@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { execCm, execCmToFile, getCmWorkspaceRoot } from '../../../src/core/cmCli';
+import { execCm, execCmToFile, execCmStreaming, getCmWorkspaceRoot } from '../../../src/core/cmCli';
 
 vi.mock('../../../src/core/cmCli', () => ({
 	execCm: vi.fn(),
 	execCmToFile: vi.fn(),
+	execCmStreaming: vi.fn(),
+	execCmStreamingWithContext: vi.fn(),
+	execCmWithContext: vi.fn(),
+	execCmToFileWithContext: vi.fn(),
 	getCmWorkspaceRoot: vi.fn(() => undefined),
 }));
 
@@ -28,6 +32,7 @@ import { readFile } from 'fs/promises';
 
 const mockExecCm = vi.mocked(execCm);
 const mockExecCmToFile = vi.mocked(execCmToFile);
+const mockExecCmStreaming = vi.mocked(execCmStreaming);
 const mockReadFile = vi.mocked(readFile);
 const mockGetCmWorkspaceRoot = vi.mocked(getCmWorkspaceRoot);
 
@@ -546,6 +551,31 @@ describe('CliBackend', () => {
 			const result = await backend.updateWorkspace();
 			expect(result.updatedFiles).toBe(0);
 			expect(result.conflicts).toHaveLength(0);
+		});
+
+		// Y3 (0.5.3): when an onProgress callback is supplied, updateWorkspace
+		// streams cm's per-file output and fires the callback once per touched
+		// path. The buffered path is bypassed in that case.
+		it('streams per-file progress when onProgress is supplied', async () => {
+			mockExecCmStreaming.mockImplementation(async (_args, onLine) => {
+				onLine('STATUS phase=apply');
+				onLine('/src/foo.ts');
+				onLine('/src/bar.ts');
+				onLine('Total 2 updated');
+				return { stdout: '/src/foo.ts\n/src/bar.ts\nTotal 2 updated\n', stderr: '', exitCode: 0 };
+			});
+
+			const seen: Array<[string, number]> = [];
+			const result = await backend.updateWorkspace((path, processed) => {
+				seen.push([path, processed]);
+			});
+
+			expect(seen).toEqual([
+				['/src/foo.ts', 1],
+				['/src/bar.ts', 2],
+			]);
+			expect(result.updatedFiles).toBe(2);
+			expect(mockExecCm).not.toHaveBeenCalledWith(expect.arrayContaining(['update']));
 		});
 	});
 

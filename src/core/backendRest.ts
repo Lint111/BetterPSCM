@@ -259,7 +259,12 @@ export class RestBackend implements PlasticBackend {
 		}));
 	}
 
-	async updateWorkspace(): Promise<UpdateResult> {
+	async updateWorkspace(
+		_onProgress?: (path: string, processed: number) => void,
+	): Promise<UpdateResult> {
+		// Y3 (0.5.3): REST backend has no streaming endpoint — onProgress is
+		// accepted for interface parity but never fires. The CLI backend is
+		// the one that streams; in hybrid mode the CLI path wins (workspace op).
 		const client = getClient();
 		const orgName = getOrgName();
 		const workspaceGuid = getWorkspaceGuid();

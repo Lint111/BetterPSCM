@@ -119,9 +119,14 @@ export async function undoCheckout(paths: string[]): Promise<string[]> {
 
 /**
  * Update workspace to latest. Invalidates all caches.
+ *
+ * Y3 (0.5.3): optional `onProgress` callback fires once per file as cm
+ * emits update lines. CLI backend streams; REST backend ignores.
  */
-export async function updateWorkspace(): Promise<UpdateResult> {
-	const result = await getBackend().updateWorkspace();
+export async function updateWorkspace(
+	onProgress?: (path: string, processed: number) => void,
+): Promise<UpdateResult> {
+	const result = await getBackend().updateWorkspace(onProgress);
 	branchCache.clear();
 	branchListCache.clear();
 	return result;

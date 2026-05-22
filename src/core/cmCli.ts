@@ -290,6 +290,95 @@ function execCmToFileRaw(
 }
 
 /**
+ * Stream cm output and invoke `onLine` for every full stdout line as cm emits
+ * it. Resolves to the same `CmResult` shape the buffered exec returns, with
+ * the final aggregated stdout / stderr / exitCode.
+ *
+ * Y3 (0.5.3): added so the UI can show per-file progress during long-running
+ * commands like `cm update`. The buffered exec path resolves only after cm
+ * exits — by that point the spinner has been spinning for minutes with no
+ * indication of what's happening. With this variant, every emitted line
+ * fires the callback so a withProgress.report({ message }) call lands in
+ * roughly real time.
+ *
+ * Lines are split on `\n` (CRLF tolerated); partial lines are buffered
+ * until the next newline arrives or the process exits. Callback failures
+ * are swallowed so a buggy reporter can't crash the cm wrapper.
+ */
+export async function execCmStreaming(
+	args: string[],
+	onLine: (line: string) => void,
+	maxBuffer?: number,
+	options?: ExecCmOptions,
+): Promise<CmResult> {
+	if (!cmPath) {
+		throw new Error('cm CLI not available');
+	}
+	const finalArgs = applyGuard(args, options);
+	return execCmStreamingRaw(cmPath, finalArgs.map(toCmArg), onLine, maxBuffer);
+}
+
+/**
+ * Context-aware variant of `execCmStreaming`. Uses the binary + cwd from
+ * the supplied PlasticContext instead of module-level globals.
+ */
+export async function execCmStreamingWithContext(
+	ctx: PlasticContext,
+	args: string[],
+	onLine: (line: string) => void,
+	maxBuffer?: number,
+	options?: ExecCmOptions,
+): Promise<CmResult> {
+	const finalArgs = applyGuard(args, options);
+	return execCmStreamingRaw(ctx.cmPath, finalArgs.map(toCmArg), onLine, maxBuffer, ctx.workspaceRoot);
+}
+
+function execCmStreamingRaw(
+	binary: string,
+	args: string[],
+	onLine: (line: string) => void,
+	_maxBuffer: number | undefined,
+	cwdOverride?: string,
+): Promise<CmResult> {
+	return new Promise((resolve, reject) => {
+		const effectiveCwd = cwdOverride ?? workspaceRoot;
+		const proc = spawn(binary, args, {
+			cwd: effectiveCwd,
+			windowsHide: true,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: { ...process.env, ...CM_HEADLESS_ENV },
+		});
+		let stdoutBuf = '';
+		let stderr = '';
+		let stdoutTotal = '';
+
+		proc.stdout.on('data', (chunk: Buffer) => {
+			const text = chunk.toString('utf8');
+			stdoutTotal += text;
+			stdoutBuf += text;
+			let idx: number;
+			while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
+				const line = stdoutBuf.slice(0, idx).replace(/\r$/, '');
+				stdoutBuf = stdoutBuf.slice(idx + 1);
+				try { onLine(line); } catch { /* swallow — never crash the wrapper */ }
+			}
+		});
+		proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+
+		proc.on('close', (code) => {
+			// Flush any trailing partial line so single-line outputs aren't lost.
+			if (stdoutBuf.length > 0) {
+				try { onLine(stdoutBuf.replace(/\r$/, '')); } catch { /* ignore */ }
+			}
+			resolve({ stdout: stdoutTotal, stderr, exitCode: code ?? 0 });
+		});
+		proc.on('error', (err) => {
+			reject(err);
+		});
+	});
+}
+
+/**
  * Environment variables that force cm CLI into headless mode.
  *
  * Note (2026-05-21): The mergetool spawn during `cm merge` is NOT actually

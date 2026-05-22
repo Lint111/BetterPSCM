@@ -49,13 +49,13 @@
     "commands": [
       {
         "command": "bpscm.stage",
-        "title": "Stage",
+        "title": "Stage Selected",
         "icon": "$(add)",
         "category": "BetterPSCM"
       },
       {
         "command": "bpscm.unstage",
-        "title": "Unstage",
+        "title": "Unstage Selected",
         "icon": "$(remove)",
         "category": "BetterPSCM"
       },
@@ -108,7 +108,7 @@
       },
       {
         "command": "bpscm.revertChange",
-        "title": "Revert Change",
+        "title": "Revert Selected",
         "icon": "$(discard)",
         "category": "BetterPSCM"
       },

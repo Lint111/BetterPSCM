@@ -37,8 +37,19 @@ export function registerGeneralCommands(
 	provider: PlasticScmProvider,
 ): void {
 	context.subscriptions.push(
+		// Y4 (0.5.3): wrap manual refresh in withProgress so the user gets a
+		// visible busy spinner instead of guessing whether their click landed.
+		// The provider's _polling lock already serialises the actual fetch —
+		// this just communicates that something is happening.
 		vscode.commands.registerCommand(COMMANDS.refresh, async () => {
-			await provider.refresh();
+			await vscode.window.withProgress(
+				{
+					location: vscode.ProgressLocation.SourceControl,
+					title: 'Refreshing Plastic SCM…',
+					cancellable: false,
+				},
+				() => provider.refresh(),
+			);
 		}),
 	);
 

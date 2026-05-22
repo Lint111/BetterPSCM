@@ -16,11 +16,17 @@ export function registerUpdateCommands(
 				await vscode.window.withProgress(
 					{
 						location: vscode.ProgressLocation.Notification,
-						title: 'Updating workspace...',
+						title: 'Updating workspace…',
 						cancellable: false,
 					},
-					async () => {
-						const result = await updateWorkspace();
+					async (progress) => {
+						// Y3 (0.5.3): feed per-file lines into the progress
+						// reporter so the user sees the active path instead of
+						// a bare spinner. cm doesn't expose a total up front, so
+						// we count up rather than reporting a percentage.
+						const result = await updateWorkspace((path, processed) => {
+							progress.report({ message: `${processed} · ${shortPath(path)}` });
+						});
 
 						// Refresh BEFORE prompting so the SCM panel already
 						// shows the conflict entries when the user clicks the
@@ -62,6 +68,18 @@ export function registerUpdateCommands(
  * the same workspace (W3 view), also offer "View Pending Merge" so the user
  * can drill into the auto-resolved / unresolved contributor list.
  */
+/**
+ * Truncate a path for the progress message so a deep nested file doesn't
+ * blow out the notification width. Keeps the file's name + the immediate
+ * parent directory for context. Y3 (0.5.3).
+ */
+function shortPath(path: string): string {
+	const normalized = path.replace(/\\/g, '/');
+	const parts = normalized.split('/').filter(Boolean);
+	if (parts.length <= 2) return normalized;
+	return `…/${parts.slice(-2).join('/')}`;
+}
+
 async function offerConflictNavigation(conflicts: string[]): Promise<void> {
 	const actions: string[] = ['View in SCM Panel'];
 

@@ -89,7 +89,13 @@ export interface PlasticBackend {
 	 */
 	findChangesetsTouchingPath(pathOrPaths: string | string[]): Promise<ChangesetInfo[]>;
 	/** Update the workspace to the latest server state. */
-	updateWorkspace(): Promise<UpdateResult>;
+	/**
+	 * Update workspace to the latest. Y3 (0.5.3): accepts an optional progress
+	 * callback fired once per file as cm emits update lines. CLI backend
+	 * streams the underlying `cm update` output; REST backend ignores the
+	 * callback and waits for the call to resolve (no streaming API).
+	 */
+	updateWorkspace(onProgress?: (path: string, processed: number) => void): Promise<UpdateResult>;
 
 	// ── Code reviews ─────────────────────────────────────────────────
 

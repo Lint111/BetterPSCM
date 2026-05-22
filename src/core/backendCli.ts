@@ -1,6 +1,8 @@
 import {
 	execCm,
 	execCmToFile,
+	execCmStreaming,
+	execCmStreamingWithContext,
 	execCmWithContext,
 	execCmToFileWithContext,
 	getCmWorkspaceRoot,
@@ -111,6 +113,17 @@ export class CliBackend implements PlasticBackend {
 		return this.ctx
 			? execCmToFileWithContext(this.ctx, args)
 			: execCmToFile(args);
+	}
+
+	/**
+	 * Stream cm output line-by-line, invoking `onLine` as each newline lands.
+	 * Used for long-running commands where the UI wants per-step progress
+	 * (Y3 — `cm update` per-file updates).
+	 */
+	private _execCmStreaming(args: string[], onLine: (line: string) => void) {
+		return this.ctx
+			? execCmStreamingWithContext(this.ctx, args, onLine)
+			: execCmStreaming(args, onLine);
 	}
 
 	/** Return the workspace root for this backend instance. */
@@ -684,8 +697,27 @@ export class CliBackend implements PlasticBackend {
 		return records.map(parseChangesetRecordNoParent).filter((c): c is ChangesetInfo => c !== undefined);
 	}
 
-	async updateWorkspace(): Promise<UpdateResult> {
-		const result = await this._execCm(['update', '--machinereadable']);
+	async updateWorkspace(
+		onProgress?: (path: string, processed: number) => void,
+	): Promise<UpdateResult> {
+		// Y3 (0.5.3): when a progress callback is supplied, stream the cm
+		// output so the UI can show per-file progress in real time. When
+		// not supplied, fall back to the buffered exec path — slightly
+		// faster and avoids the spawn-pipe machinery when no caller cares.
+		const args = ['update', '--machinereadable'];
+		let result: { stdout: string; stderr: string; exitCode: number };
+		if (onProgress) {
+			let processed = 0;
+			result = await this._execCmStreaming(args, (line) => {
+				const path = parseUpdateProgressLine(line);
+				if (path) {
+					processed++;
+					onProgress(path, processed);
+				}
+			});
+		} else {
+			result = await this._execCm(args);
+		}
 		if (result.exitCode !== 0) {
 			const output = result.stderr || result.stdout;
 			// Check for conflicts
@@ -2191,6 +2223,36 @@ export function parseLockListBare(stdout: string): LockInfo[] {
 		});
 	}
 	return out;
+}
+
+/**
+ * Pull a workspace-relative path out of a single `cm update --machinereadable`
+ * output line, or return undefined for non-progress lines.
+ *
+ * Y3 (0.5.3): cm update's machine-readable output emits one line per touched
+ * file plus the occasional STATUS / Total / conflict line. The progress UI
+ * cares only about the touched-file lines — everything else (headers, totals,
+ * conflicts) is intentionally skipped so the user sees a clean per-file
+ * progression.
+ *
+ * Format observed in 0.5.x cm versions:
+ *   `<path>` — bare relative path
+ *   `STATUS …` — phase headers
+ *   `Total …` — summary footer
+ *   `*<path>` / `?<path>` — conflict / problem markers (skipped for progress)
+ */
+export function parseUpdateProgressLine(line: string): string | undefined {
+	const trimmed = line.trim();
+	if (!trimmed) return undefined;
+	if (trimmed.startsWith('STATUS ')) return undefined;
+	if (trimmed.startsWith('Total ')) return undefined;
+	if (/^conflict/i.test(trimmed)) return undefined;
+	// Skip lines that don't look like a path at all — bare numbers, error
+	// markers, etc. The simplest signal: contains a slash or a dot. cm's
+	// `--machinereadable` output is path-shaped for touched files, so this
+	// filter is intentionally permissive.
+	if (!trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.includes('.')) return undefined;
+	return trimmed;
 }
 
 function parseAnnotateOutput(stdout: string): BlameLine[] {
