@@ -5,7 +5,9 @@ import {
 	execCmToFileWithContext,
 	getCmWorkspaceRoot,
 } from './cmCli';
-import { readFile, unlink } from 'fs/promises';
+import { readFile, unlink, mkdir } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { log } from '../util/logger';
 import { normalizePath, wslToWindowsPath } from '../util/path';
 import { detectWorkspace, hasPlasticWorkspace } from '../util/plasticDetector';
@@ -78,14 +80,27 @@ export class CliBackend implements PlasticBackend {
 	 * falls back to the module-level execCm otherwise. Avoids passing
 	 * `undefined` as the maxBuffer arg so vi.fn() call assertions in unit
 	 * tests that don't care about buffer sizing still match exactly.
+	 *
+	 * `options.skipGuard` bypasses the C1 headless guard for the rare call
+	 * site that knows what it's doing (e.g. catRevision passes `--file=`
+	 * which the guard's diff/cat rules don't recognize, and the call is
+	 * already known-safe).
 	 */
-	private _execCm(args: string[], maxBuffer?: number) {
+	private _execCm(args: string[], maxBuffer?: number, options?: { skipGuard?: boolean }) {
 		if (this.ctx) {
-			return maxBuffer !== undefined
-				? execCmWithContext(this.ctx, args, maxBuffer)
+			if (maxBuffer !== undefined) {
+				return options
+					? execCmWithContext(this.ctx, args, maxBuffer, options)
+					: execCmWithContext(this.ctx, args, maxBuffer);
+			}
+			return options
+				? execCmWithContext(this.ctx, args, undefined, options)
 				: execCmWithContext(this.ctx, args);
 		}
-		return maxBuffer !== undefined ? execCm(args, maxBuffer) : execCm(args);
+		if (maxBuffer !== undefined) {
+			return options ? execCm(args, maxBuffer, options) : execCm(args, maxBuffer);
+		}
+		return options ? execCm(args, undefined, options) : execCm(args);
 	}
 
 	/** Stream cm cat output to a temp file — context-aware variant. */
@@ -286,13 +301,6 @@ export class CliBackend implements PlasticBackend {
 		};
 	}
 
-	/** Extensions that are streamed to temp files instead of buffered in memory */
-	private static readonly LARGE_FILE_EXTS = new Set([
-		'.unity', '.prefab', '.asset', '.scene', '.lighting',
-		'.terrainlayer', '.shadergraph', '.shadersubgraph',
-		'.fbx', '.obj', '.png', '.jpg', '.tga', '.exr', '.psd',
-	]);
-
 	async getFileContent(revSpec: string): Promise<Uint8Array | undefined> {
 		log(`[getFileContent] revSpec=${revSpec}`);
 
@@ -326,35 +334,78 @@ export class CliBackend implements PlasticBackend {
 	}
 
 	/**
-	 * Fetch revision content via cm cat.
-	 * Uses streaming to a temp file for known-large file types,
-	 * buffered exec for everything else.
+	 * Fetch revision content via `cm cat <revSpec> --file=<temp>`.
+	 *
+	 * Asks cm to write the file bytes directly to a temp path via its own
+	 * file I/O — bypassing stdout entirely. Then reads the temp back as a
+	 * Buffer. This is byte-accurate for any encoding (UTF-8 with CJK,
+	 * Shift-JIS, GBK, raw binary, …).
+	 *
+	 * Why this matters (GitHub issue #1 — https://github.com/Lint111/BetterPSCM/issues/1):
+	 * the previous `cm cat --raw` path captured cm's STDOUT, which on
+	 * Windows gets re-encoded through the active console code page. cm
+	 * substitutes `?` for any character that doesn't fit the code page, so
+	 * Japanese / Chinese / Korean text arrived as a sea of question marks
+	 * even when the file on disk was perfectly valid UTF-8. The earlier
+	 * `Buffer.from(stdout, 'binary')` step then truncated whatever survived
+	 * to latin1. Two failure modes stacked.
+	 *
+	 * `cm cat --file=<path>` skips both: cm writes raw bytes to the file
+	 * via its own FileStream and never touches stdout encoding.
+	 *
+	 * Cost: ~1–2 ms per call (temp file write + read). Negligible compared
+	 * to the cm spawn itself; eliminates a whole class of encoding bugs.
 	 */
-	private async catRevision(catArg: string, pathHint: string): Promise<Uint8Array | undefined> {
-		const ext = pathHint.substring(pathHint.lastIndexOf('.')).toLowerCase();
-		const useStreaming = CliBackend.LARGE_FILE_EXTS.has(ext);
+	private async catRevision(catArg: string, _pathHint: string): Promise<Uint8Array | undefined> {
+		// Try the OS tmpdir first (fast, doesn't pollute the workspace),
+		// and fall back to a workspace-relative path when that fails. The
+		// workspace-relative fallback covers the WSL-driven integration test
+		// case where Node sees `/tmp/...` but cm.exe (Windows binary) can't
+		// resolve that path. Both strategies use `cm cat --file=<path>` which
+		// writes bytes via cm's own File I/O — bypassing the broken stdout
+		// encoding pipeline that destroyed multi-byte UTF-8 in 0.5.0
+		// (GitHub issue #1).
+		const tempLeaf = `cat-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`;
+		const wsRoot = this._workspaceRoot();
 
-		if (useStreaming) {
-			log(`[catRevision] streaming ${catArg} (${ext})`);
-			const tempPath = await this._execCmToFile(['cat', catArg, '--raw']);
-			if (tempPath) {
-				try {
-					const data = await readFile(tempPath);
-					return data;
-				} finally {
-					unlink(tempPath).catch(() => {});
+		const strategies: Array<{ cmArg: string; readPath: string; setup?: () => Promise<void> }> = [
+			// Strategy 1: OS tmpdir. Fast, no workspace pollution.
+			{
+				cmArg: `--file=${join(tmpdir(), 'bpscm-' + tempLeaf)}`,
+				readPath: join(tmpdir(), 'bpscm-' + tempLeaf),
+			},
+		];
+		if (wsRoot) {
+			// Strategy 2: workspace-relative inside .plastic/bpscm/. cm.exe
+			// always resolves the relative path against its own cwd (the
+			// workspace root), so it works whether cm is native Windows or
+			// driven cross-platform from WSL.
+			strategies.push({
+				cmArg: `--file=.plastic/bpscm/${tempLeaf}`,
+				readPath: join(wsRoot, '.plastic', 'bpscm', tempLeaf),
+				setup: async () => { await mkdir(join(wsRoot, '.plastic', 'bpscm'), { recursive: true }); },
+			});
+		}
+
+		let lastErr: unknown;
+		for (const strat of strategies) {
+			try {
+				if (strat.setup) await strat.setup();
+				const result = await this._execCm(['cat', catArg, strat.cmArg], undefined, { skipGuard: true });
+				if (result.exitCode !== 0) {
+					log(`[catRevision] strategy "${strat.cmArg}" exited ${result.exitCode}: ${result.stderr || result.stdout}`);
+					continue;
 				}
+				const bytes = await readFile(strat.readPath);
+				unlink(strat.readPath).catch(() => {});
+				return bytes;
+			} catch (err) {
+				lastErr = err;
+				log(`[catRevision] strategy "${strat.cmArg}" threw: ${err instanceof Error ? err.message : String(err)}`);
+				unlink(strat.readPath).catch(() => {});
 			}
-			log(`[catRevision] streaming failed for ${catArg}`);
-			return undefined;
 		}
-
-		// Standard buffered path (10MB is enough for code/text files)
-		const result = await this._execCm(['cat', catArg, '--raw'], 10 * 1024 * 1024);
-		if (result.exitCode === 0) {
-			return Buffer.from(result.stdout, 'binary');
-		}
-		log(`[catRevision] cm cat failed (exit ${result.exitCode}): ${result.stderr}`);
+		log(`[catRevision] all strategies failed for ${catArg}${lastErr ? ` (last error: ${lastErr})` : ''}`);
 		return undefined;
 	}
 

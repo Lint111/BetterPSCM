@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.5.1] - 2026-05-22
+
+Hotfix for the first user-reported issue on 0.5.0 — thanks @zzxiang
+([#1](https://github.com/Lint111/BetterPSCM/issues/1)).
+
+### Fixed
+
+- **Non-English text rendered as garbage in the diff view** (GitHub #1).
+  `cm cat --raw` writes the file's bytes to **stdout**, which on Windows
+  goes through the active console code page. Any character that doesn't
+  fit the code page (Japanese / Chinese / Korean / accented Latin in some
+  locales) was substituted with `?` BEFORE the bytes ever reached Node.
+  A second bug stacked on top: the wrapper called
+  `Buffer.from(stdout, 'binary')`, which reinterpreted the surviving JS
+  string as latin1 and truncated any multi-byte codepoint to its low byte.
+  Net effect: Japanese text in `.cs` / `.md` / `.txt` files showed up as
+  question marks and mojibake in the inline diff.
+
+  Fix: `catRevision` now invokes `cm cat <rev> --file=<tempPath>` so cm
+  writes raw bytes directly via its own File I/O — stdout encoding is
+  out of the loop entirely. The function tries the OS tmpdir first
+  (fast, no workspace pollution) and falls back to a workspace-relative
+  path under `.plastic/bpscm/` if cm can't reach the tmpdir (covers the
+  WSL→Win cm interop case where Node sees `/tmp/...` but cm.exe doesn't).
+
+### Tests
+
+- Unit 678 → 679 (+1 — UTF-8 round-trip regression guard in `backendCli.test.ts`
+  using a Japanese / em-dash / accented / emoji buffer).
+- Integration 46 → 48 (+2 — `utf8RoundTrip.test.ts` covers Japanese mixed-script
+  text and a 16-byte synthetic-binary fixture round-tripped through real cm.exe).
+
 ## [0.5.0] - 2026-05-21
 
 Major headless-safety + merge-subsystem release. Addresses every blocker, major, and quality-of-life item from the 2026-05-21 friction dispatch list (F1–F13). The merge code path is rewritten from substring-grep heuristics to a structured machine-readable parser; a two-layer guard prevents `cm` GUI footguns from ever reaching the shell; and a new conflict-surface adds tools for auditing and reverting in-flight merges. See `docs/plans/2026-05-21-mcp-merge-fixes.md` for the full dispatch list and design.

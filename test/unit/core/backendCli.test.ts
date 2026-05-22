@@ -14,12 +14,21 @@ vi.mock('../../../src/util/plasticDetector', () => ({
 
 vi.mock('fs/promises', () => ({
 	readFile: vi.fn(),
-	unlink: vi.fn(),
+	// unlink defaults to a resolved Promise so the .catch() in catRevision's
+	// finally block doesn't choke on undefined when individual tests forget
+	// to seed the return value.
+	unlink: vi.fn().mockResolvedValue(undefined),
+	// mkdir is called by catRevision to ensure .plastic/bpscm/ exists when
+	// a workspace root is present; the no-workspace test path skips it.
+	mkdir: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { CliBackend } from '../../../src/core/backendCli';
+import { readFile } from 'fs/promises';
 
 const mockExecCm = vi.mocked(execCm);
+const mockExecCmToFile = vi.mocked(execCmToFile);
+const mockReadFile = vi.mocked(readFile);
 const mockGetCmWorkspaceRoot = vi.mocked(getCmWorkspaceRoot);
 
 describe('CliBackend', () => {
@@ -291,63 +300,72 @@ describe('CliBackend', () => {
 	});
 
 	describe('getFileContent', () => {
+		// 0.5.1: catRevision now runs `cm cat <rev> --file=<temp>` and reads
+		// the temp via fs.readFile, so cm writes bytes directly via its own
+		// File I/O (skipping the broken stdout encoding pipeline). Tests
+		// mock execCm + readFile to canned values that simulate the on-disk
+		// temp file.
+
 		it('returns Uint8Array on success', async () => {
-			mockExecCm.mockResolvedValue({
-				stdout: 'file content here',
-				stderr: '',
-				exitCode: 0,
-			});
+			mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+			mockReadFile.mockResolvedValue(Buffer.from('file content here'));
 
 			const result = await backend.getFileContent('revid:42');
 			expect(result).toBeInstanceOf(Buffer);
 			expect(result?.toString()).toBe('file content here');
 		});
 
-		it('returns undefined on non-zero exit (file not found)', async () => {
-			mockExecCm.mockResolvedValue({
-				stdout: '',
-				stderr: 'object not found',
-				exitCode: 1,
-			});
+		it('returns undefined when cm cat fails', async () => {
+			mockExecCm.mockResolvedValue({ stdout: '', stderr: 'object not found', exitCode: 1 });
 
 			const result = await backend.getFileContent('revid:999');
 			expect(result).toBeUndefined();
 		});
 
 		it('converts bare serverpath to workspace-relative path for cm cat', async () => {
-			mockExecCm.mockResolvedValue({
-				stdout: 'base content',
-				stderr: '',
-				exitCode: 0,
-			});
+			mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+			mockReadFile.mockResolvedValue(Buffer.from('base content'));
 
 			const result = await backend.getFileContent('serverpath:/Assets/Scripts/Foo.cs');
 			expect(result).toBeInstanceOf(Buffer);
 			expect(result?.toString()).toBe('base content');
-			// Should call cm cat with the relative path, not the serverpath: prefix
-			expect(mockExecCm).toHaveBeenCalledWith(
-				['cat', 'Assets/Scripts/Foo.cs', '--raw'],
-				10 * 1024 * 1024,
-			);
+			// The cm cat call must use the relative path, not the serverpath: prefix,
+			// and the --file= flag must be present (skip-guard option also).
+			expect(mockExecCm).toHaveBeenCalled();
+			const argv = mockExecCm.mock.calls[0]![0];
+			expect(argv[0]).toBe('cat');
+			expect(argv[1]).toBe('Assets/Scripts/Foo.cs');
+			expect(argv[2]).toMatch(/^--file=/);
 		});
 
 		it('handles serverpath#cs:N format via revision resolution', async () => {
-			// First call: cm find revision (exact match)
+			// First call: cm find revision (returns the revid via stdout).
 			mockExecCm.mockResolvedValueOnce({
 				stdout: '123\n',
 				stderr: '',
 				exitCode: 0,
 			});
-			// Second call: cm cat revid:123
-			mockExecCm.mockResolvedValueOnce({
-				stdout: 'revision content',
-				stderr: '',
-				exitCode: 0,
-			});
+			// Second call: cm cat revid:123 --file=<temp> (just an exitCode).
+			mockExecCm.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+			mockReadFile.mockResolvedValueOnce(Buffer.from('revision content'));
 
 			const result = await backend.getFileContent('serverpath:/Assets/Foo.cs#cs:42');
 			expect(result).toBeInstanceOf(Buffer);
 			expect(result?.toString()).toBe('revision content');
+		});
+
+		// 0.5.1 regression guard for GitHub issue #1: multi-byte UTF-8
+		// characters must round-trip through getFileContent unchanged.
+		it('preserves multi-byte UTF-8 (Japanese / emoji) byte-for-byte', async () => {
+			const original = Buffer.from('こんにちは — café 🌸\n', 'utf8');
+			mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+			mockReadFile.mockResolvedValue(original);
+
+			const result = await backend.getFileContent('revid:7');
+			expect(result).toBeInstanceOf(Buffer);
+			// Byte-equal: no latin1 truncation, no encoding round-trip mangling.
+			expect(Buffer.from(result!).equals(original)).toBe(true);
+			expect(result!.toString('utf8')).toBe('こんにちは — café 🌸\n');
 		});
 	});
 
