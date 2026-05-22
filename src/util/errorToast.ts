@@ -19,11 +19,17 @@ import { getLogger, logError } from './logger';
  */
 export function showErrorWithOutputAction(userMessage: string, error?: unknown): void {
 	if (error !== undefined) logError(userMessage, error);
-	void vscode.window
-		.showErrorMessage(userMessage, 'View Output')
-		.then((action) => {
+	// `showErrorMessage` is a Thenable in real VS Code, but test mocks
+	// frequently return undefined when no mockResolvedValue was configured.
+	// Guard so the util doesn't crash the catch block we were called from.
+	const result = vscode.window.showErrorMessage(userMessage, 'View Output') as
+		| Thenable<string | undefined>
+		| undefined;
+	if (result && typeof (result as { then?: unknown }).then === 'function') {
+		void result.then((action) => {
 			if (action === 'View Output') {
 				getLogger().show?.();
 			}
 		});
+	}
 }

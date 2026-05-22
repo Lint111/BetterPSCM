@@ -91,6 +91,10 @@ describe('checkin commands', () => {
 		provider._mockCheckin.mockRejectedValue(new Error('cm checkin failed'));
 
 		await registeredHandlers[COMMANDS.checkin]();
-		expect(window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('Check-in failed'));
+		// P11 (0.5.3): error toasts now include a "View Output" follow-up.
+		expect(window.showErrorMessage).toHaveBeenCalledWith(
+			expect.stringContaining('Check-in failed'),
+			'View Output',
+		);
 	});
 });

@@ -83,8 +83,10 @@ describe('pendingMerge commands', () => {
 			window.showWarningMessage.mockResolvedValue('Abort Merge');
 			abortMerge.mockRejectedValue(new Error('no pending merge'));
 			await handlers[COMMANDS.abortPendingMerge]();
+			// P11 (0.5.3): error toasts now include a "View Output" follow-up.
 			expect(window.showErrorMessage).toHaveBeenCalledWith(
 				expect.stringContaining('no pending merge'),
+				'View Output',
 			);
 		});
 	});
@@ -135,6 +137,7 @@ describe('pendingMerge commands', () => {
 			await handlers[COMMANDS.showMergeContributors]({ path: 'Assets/Foo.cs' });
 			expect(window.showErrorMessage).toHaveBeenCalledWith(
 				expect.stringContaining('path not tracked'),
+				'View Output',
 			);
 		});
 	});
