@@ -1,5 +1,130 @@
 # Changelog
 
+## [0.7.0] - 2026-05-22
+
+Merge-correctness deep dive. D-series follow-up to the
+`friction-plastic-scm-mcp.md` pass-3 and pass-4 reports — closes F17, F18,
+F19, F20, F21, F22, F23, F24. Plus two opportunistic 0.6 parser fixes
+(branch names with spaces in checkin output + plastic.selector log spam).
+
+**Headline:**
+- **F23 auto-advance** — `bpscm_merge` no longer leaves the workspace in
+  the MERGE_NEEDED hybrid state. Eliminates the only failure case from
+  pass 4 that required GUI recovery.
+- **F18 clear-uncommitted-merge** — new `bpscm_clear_uncommitted_merge`
+  tool + VS Code title-bar action; finally fills the gap
+  `bpscm_abort_merge` left for uncommitted in-flight merges.
+- **F17 per-hunk surface** — `bpscm_get_merge_hunks(path)` lists the
+  line-level `src/dst/merged` decisions captured via `cm merge
+  --printcontributors`, persisted into `last-merge.json`.
+- **F24 wholesale-take warning** — `keepSource`/`keepDestination`
+  autoResolved entries now carry `discardedSideHasDelta` + a top-level
+  `discardedSideWarning` pointing at `bpscm_workcopy_diff against=mergeDst`.
+
+### D1 — `bpscm_merge` auto-advances workspace base (F23, BLOCKER)
+
+`cm merge` creates the merge changeset on the server but does NOT
+advance the workspace's configured changeset on its own — files on disk
+match the new merge state, but `cm wi` still reports the old base, and
+the next checkin errors with MERGE_NEEDED. Pass-4 documented the only
+working recovery was the Plastic GUI's "Update Workspace" button;
+headless `cm.exe update . --last` returned exit 0 without advancing.
+
+Fix (`src/core/backendCli.ts`):
+- After every committed merge into the current branch, the wrapper
+  follows up with `cm update . --machinereadable`, then the explicit
+  `-c=<changesetId>` form if the base still hasn't moved.
+- `MergeResult.workspaceState` reports the outcome:
+  `'advanced'` | `'hybrid-needs-update'` | `'not-applicable'` | `'unknown'`.
+- `workspaceStateWarning` carries the GUI / `cm update . --changeset=<csId>`
+  recovery hint when the advance fails.
+- VS Code `bpscm.mergeTo` surfaces the hybrid case as a warning toast
+  with a "Show Recovery" action that opens a virtual document with the
+  full recovery steps.
+
+### D2 — `bpscm_clear_uncommitted_merge` tool (F18 + F19, HIGH + MED)
+
+Pass-4 had no MCP path to clear an uncommitted in-flight merge:
+- `bpscm_abort_merge` targets COMMITTED merges (subtractive-merge revert)
+  and throws "No pending merge to abort" without a record.
+- `bpscm_undo_checkout` refuses AD (merge-added) files per safety guard.
+
+New tool + backend method:
+- Detects merge state via the union of `.plastic/bpscm/last-merge.json`
+  AND `cm status` `fromMerge=true` markers.
+- Runs `cm unco . -a --dependencies` (F19: `--dependencies` is mandatory;
+  bare `cm unco -a` partial-fails on moved-file pairs).
+- Two-phase invocation (preview / `confirm_bulk`) matches `cleanStale`.
+- Idempotent no-op when there's nothing to clear.
+- VS Code title-bar action under the Pending Merge view between
+  Clear Record and Refresh.
+
+### D3 — small-fix cluster (F20 + F21 + F22 + F24)
+
+- **F20 — status parser leak**: `cm status` emits `LM <percent>% <src>
+  <dst>` similarity-marker lines alongside the legitimate move/replace
+  entry. Pre-fix the parser captured `LM 100% c:\old c:\new` into the
+  path field with bogus `type: 'replaced'`. Both bare LM lines AND
+  RP-prefixed compound LM markers are now skipped.
+- **F21 — `bpscm_status` LOD parity with F16**: new
+  `levelOfDetail: 'summary' | 'full'` parameter. Defaults to `'summary'`
+  when `includeRecentMerge=true` (caps at 200 entries + emits
+  `totalCount` / `changesCountByType` / `_summary`). Plain status
+  unaffected.
+- **F22 — `workcopy_diff against=mergeDst` path normalization**:
+  `MergeConflictInfo` stores bare `cs:N` revspecs. Passing those
+  straight to `cm cat cs:N` cats the WHOLE CHANGESET, not the file —
+  call failed with "Could not fetch cs:1256". Wrapped to
+  `serverpath:/<conflict.path>#cs:N` before the fetch so
+  `catAtChangeset`'s resolveRevisionId path can translate to `revid:N`.
+- **F24 — wholesale-take warning**: per-entry
+  `discardedSideHasDelta` on `keepSource`/`keepDestination`
+  autoResolved entries. Top-level `discardedSideWarning` lists the count
+  + the `bpscm_workcopy_diff against=mergeDst/mergeSrc` command to
+  inspect each dropped side. VS Code merge command surfaces as a warning
+  toast with a "View Pending Merge" button.
+
+### D4 — per-hunk resolution surface (F17, HIGH)
+
+Pass-4 documented that even with F2 (auto-resolved surface) and F17's
+first wave (`against=mergeSrc/mergeDst` on workcopy_diff), per-line
+decisions stayed invisible. UCC.cs showed a 2-byte em-dash delta against
+base but multi-hunk against dev — and the wrapper had no way to say
+"lines 100–115 took src, 200–205 took dst".
+
+- `executeMerge` adds `--printcontributors` to its cm invocation (non-
+  destructive flag; older cm versions degrade gracefully to "no per-hunk
+  data").
+- Merge parser gains a `'contributor'` event kind; defensive
+  `parseContributorLine` accepts CONTRIB / HUNK / MERGE_HUNK /
+  FILE_HUNK / CONTRIBUTOR; source tokens map tolerantly (`src/source`
+  → 'src', `dst/dest` → 'dst', `merge/3way` → 'merged',
+  `base/ancestor` → 'base'); unknown tokens preserve `rawSource`.
+- `PendingMergeRecord.mergeHunksByPath` persists the buckets into
+  `.plastic/bpscm/last-merge.json`.
+- New `backend.getMergeHunks(path)` + `bpscm_get_merge_hunks` MCP tool
+  with case-insensitive suffix matching identical to
+  `getMergeContributors`.
+
+### Opportunistic 0.6.0 follow-ups
+
+- **Checkin output parser** — `cm checkin --machinereadable` on modern
+  cm doesn't always echo a `br:` line, and the old regex stopped at the
+  first whitespace so branch names with spaces couldn't parse. New
+  greedy regex + `getCurrentBranch()` fallback when no match.
+- **plastic.selector log spam** — `detectWorkspace` was logging an
+  ERROR-level line on every 3s status poll when the selector parse
+  failed. One-shot latch + accepts `rep "…"` keyword variant +
+  downgraded to info-level (the `cm wi` fallback already handles the
+  resolution).
+
+### Tests
+
+- Net +30 unit tests across `mergeParser.test.ts`, `mergeBackend.test.ts`,
+  `cliParsing.test.ts`, `workcopyDiff.test.ts`, plus new
+  `clearUncommittedMerge.test.ts` and `getMergeHunks.test.ts`.
+- 798/798 passing on Windows (was 765 at 0.6.0 cut).
+
 ## [0.6.0] - 2026-05-22
 
 VS Code UX audit completion (`docs/plans/2026-05-22-vscode-ux-audit.md`). Six
