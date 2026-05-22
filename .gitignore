@@ -5,3 +5,4 @@ out/
 .vscode-test/
 src/api/generated/
 CLAUDE.md
+.claude/settings.local.json
