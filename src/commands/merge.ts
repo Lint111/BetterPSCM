@@ -81,19 +81,37 @@ export function registerMergeCommands(
 					comment || `Merge ${sourcePick.label} → ${targetPick.label}`,
 				));
 
+				// W3 (0.5.3): nudge the user toward the new Pending Merges view
+				// whenever the merge touched conflicts (resolved or not). The
+				// view is now the IDE's single source of truth for "what did
+				// the merge actually do" — matching what bpscm_list_pending_merges
+				// already surfaces to MCP callers.
+				const viewAction = 'View Pending Merge';
+				const showViewIfClicked = async (selected: string | undefined) => {
+					if (selected === viewAction) {
+						await vscode.commands.executeCommand('bpscm.pendingMergeView.focus');
+					}
+				};
+
 				if (result.conflicts.length > 0) {
-					vscode.window.showWarningMessage(
+					const choice = await vscode.window.showWarningMessage(
 						`Merge completed with ${result.conflicts.length} unresolved conflict(s). Resolve them manually.`,
+						viewAction,
 					);
+					await showViewIfClicked(choice);
 				} else {
 					const autoResolvedNote = result.autoResolved.length > 0
 						? ` (${result.autoResolved.length} conflict(s) auto-resolved)`
 						: '';
-					vscode.window.showInformationMessage(
-						`Merged ${sourcePick.label} → ${targetPick.label}` +
+					const summary = `Merged ${sourcePick.label} → ${targetPick.label}` +
 						(result.changesetId ? ` (cs:${result.changesetId})` : '') +
-						autoResolvedNote,
-					);
+						autoResolvedNote;
+					if (result.autoResolved.length > 0) {
+						const choice = await vscode.window.showInformationMessage(summary, viewAction);
+						await showViewIfClicked(choice);
+					} else {
+						vscode.window.showInformationMessage(summary);
+					}
 				}
 
 				// 0.5.2: surface F7 Unity-reimport + F13 protectedPaths warnings

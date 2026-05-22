@@ -44,6 +44,18 @@ export const COMMANDS = {
 	createLockRule: 'bpscm.createLockRule',
 	deleteLockRules: 'bpscm.deleteLockRules',
 	releaseLocks: 'bpscm.releaseLocks',
+	// W3 (0.5.3): pending-merge surface — visible in VS Code as a conditional
+	// SCM tree backed by `.plastic/bpscm/last-merge.json`. Mirrors the MCP
+	// tools (bpscm_list_pending_merges / bpscm_get_merge_contributors /
+	// bpscm_abort_merge) so the IDE and headless agents share one source of
+	// truth for in-flight merge state.
+	refreshPendingMerge: 'bpscm.refreshPendingMerge',
+	abortPendingMerge: 'bpscm.abortPendingMerge',
+	clearPendingMerge: 'bpscm.clearPendingMerge',
+	showMergeContributors: 'bpscm.showMergeContributors',
+	diffAgainstMergeSrc: 'bpscm.diffAgainstMergeSrc',
+	diffAgainstMergeDst: 'bpscm.diffAgainstMergeDst',
+	showDiffAgainst: 'bpscm.showDiffAgainst',
 } as const;
 
 // ── Timeout and cache constants ─────────────────────────────────────

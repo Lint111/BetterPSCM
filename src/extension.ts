@@ -22,6 +22,9 @@ import { registerLockCommands } from './commands/lock';
 import { McpServerManager } from './mcp/manager';
 import { registerMcpServerDefinition } from './mcp/definitionProvider';
 import { BranchesTreeProvider } from './views/branchesTreeProvider';
+import { PendingMergeTreeProvider } from './views/pendingMergeTreeProvider';
+import { registerPendingMergeCommands } from './commands/pendingMerge';
+import { registerDiffAgainstCommands } from './commands/diffAgainst';
 import { CodeReviewsTreeProvider } from './views/codeReviewsTreeProvider';
 import { ReviewCommentsTreeProvider } from './views/reviewCommentsTreeProvider';
 import { ReviewNavigationController } from './providers/reviewNavigationController';
@@ -30,7 +33,7 @@ import { HistoryGraphViewProvider } from './views/historyGraphPanel';
 import { COMMANDS, SETTINGS } from './constants';
 import { detectWorkspace, detectClientConfig, detectCachedToken, hasPlasticWorkspace } from './util/plasticDetector';
 import { detectCm, isCmAvailable } from './core/cmCli';
-import { setBackend } from './core/backend';
+import { getBackend, setBackend } from './core/backend';
 import { CliBackend } from './core/backendCli';
 import { RestBackend } from './core/backendRest';
 import { createHybridBackend } from './core/backendHybrid';
@@ -282,6 +285,25 @@ async function setupProvider(context: vscode.ExtensionContext): Promise<void> {
 		vscode.commands.registerCommand(COMMANDS.refreshBranches, () => branchesTree.refresh()),
 	);
 
+	// W3 (0.5.3): conditional pending-merge view. Visible only while
+	// `.plastic/bpscm/last-merge.json` exists OR `cm status` reports
+	// untracked merge-touched files (untrackedMergeFiles from F14). The
+	// context key is updated after every status poll so the view appears /
+	// disappears in step with the workspace.
+	const pendingMergeTree = new PendingMergeTreeProvider();
+	disposables.add(pendingMergeTree);
+	context.subscriptions.push(
+		vscode.window.createTreeView('bpscm.pendingMergeView', {
+			treeDataProvider: pendingMergeTree,
+		}),
+	);
+	registerPendingMergeCommands(context, provider, pendingMergeTree);
+	registerDiffAgainstCommands(context, pendingMergeTree);
+	disposables.add(provider.onDidChangeStatus(() => {
+		pendingMergeTree.refresh();
+		void updatePendingMergeContextKey();
+	}));
+
 	// Register code reviews tree view
 	const codeReviewsTree = new CodeReviewsTreeProvider();
 	disposables.add(codeReviewsTree);
@@ -445,6 +467,22 @@ export async function tryAutoLoginFromDesktopClient(): Promise<boolean> {
 	} catch (err) {
 		logError('Auto-login with cached token failed', err);
 		return false;
+	}
+}
+
+/**
+ * Update the `bpscm.pendingMergeActive` context key so the conditional
+ * pending-merge SCM view appears only when there's something to look at.
+ * Called after every status poll. Failures are swallowed — a missing
+ * record is a normal state, not an error.
+ */
+async function updatePendingMergeContextKey(): Promise<void> {
+	try {
+		const status = await getBackend().getPendingMergeStatus();
+		const active = !!status.record || (status.untrackedMergeFiles?.length ?? 0) > 0;
+		await vscode.commands.executeCommand('setContext', 'bpscm.pendingMergeActive', active);
+	} catch {
+		await vscode.commands.executeCommand('setContext', 'bpscm.pendingMergeActive', false);
 	}
 }
 

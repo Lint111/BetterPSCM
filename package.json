@@ -2,7 +2,7 @@
   "name": "betterpscm",
   "displayName": "BetterPSCM",
   "description": "Feature-complete Plastic SCM integration for VS Code — staging, diffs, branches, code reviews, and AI agent support via MCP",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "llnt",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -234,6 +234,48 @@
         "command": "bpscm.releaseLocks",
         "title": "Release Locks...",
         "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.refreshPendingMerge",
+        "title": "Refresh Pending Merge",
+        "icon": "$(refresh)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.abortPendingMerge",
+        "title": "Abort Pending Merge",
+        "icon": "$(discard)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.clearPendingMerge",
+        "title": "Clear Pending Merge Record",
+        "icon": "$(clear-all)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.showMergeContributors",
+        "title": "Show Merge Contributors",
+        "icon": "$(info)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.diffAgainstMergeSrc",
+        "title": "Diff Against Merge Source",
+        "icon": "$(git-compare)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.diffAgainstMergeDst",
+        "title": "Diff Against Merge Destination",
+        "icon": "$(git-compare)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.showDiffAgainst",
+        "title": "Compare With…",
+        "icon": "$(git-compare)",
+        "category": "BetterPSCM"
       }
     ],
     "menus": {
@@ -316,6 +358,11 @@
           "command": "bpscm.showFileHistory",
           "when": "scmProvider == bpscm",
           "group": "2_history"
+        },
+        {
+          "command": "bpscm.showDiffAgainst",
+          "when": "scmProvider == bpscm && bpscm.pendingMergeActive",
+          "group": "2_history"
         }
       ],
       "view/item/context": [
@@ -333,6 +380,31 @@
           "command": "bpscm.deleteBranch",
           "when": "view == bpscm.branchesView && viewItem == branch",
           "group": "3_modification@1"
+        },
+        {
+          "command": "bpscm.showMergeContributors",
+          "when": "view == bpscm.pendingMergeView && (viewItem == pendingMerge.conflict || viewItem == pendingMerge.autoResolved)",
+          "group": "1_inspect@1"
+        },
+        {
+          "command": "bpscm.diffAgainstMergeSrc",
+          "when": "view == bpscm.pendingMergeView && (viewItem == pendingMerge.conflict || viewItem == pendingMerge.autoResolved)",
+          "group": "2_diff@1"
+        },
+        {
+          "command": "bpscm.diffAgainstMergeDst",
+          "when": "view == bpscm.pendingMergeView && (viewItem == pendingMerge.conflict || viewItem == pendingMerge.autoResolved)",
+          "group": "2_diff@2"
+        },
+        {
+          "command": "bpscm.diffAgainstMergeSrc",
+          "when": "view == bpscm.pendingMergeView && (viewItem == pendingMerge.conflict || viewItem == pendingMerge.autoResolved)",
+          "group": "inline@1"
+        },
+        {
+          "command": "bpscm.diffAgainstMergeDst",
+          "when": "view == bpscm.pendingMergeView && (viewItem == pendingMerge.conflict || viewItem == pendingMerge.autoResolved)",
+          "group": "inline@2"
         },
         {
           "command": "bpscm.openCodeReview",
@@ -365,6 +437,21 @@
           "command": "bpscm.refreshBranches",
           "when": "view == bpscm.branchesView",
           "group": "navigation@2"
+        },
+        {
+          "command": "bpscm.abortPendingMerge",
+          "when": "view == bpscm.pendingMergeView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bpscm.clearPendingMerge",
+          "when": "view == bpscm.pendingMergeView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "bpscm.refreshPendingMerge",
+          "when": "view == bpscm.pendingMergeView",
+          "group": "navigation@3"
         },
         {
           "command": "bpscm.createCodeReview",
@@ -417,6 +504,11 @@
           "id": "bpscm.branchesView",
           "name": "Branches",
           "when": "bpscm.isActive"
+        },
+        {
+          "id": "bpscm.pendingMergeView",
+          "name": "Pending Merge",
+          "when": "bpscm.isActive && bpscm.pendingMergeActive"
         },
         {
           "id": "bpscm.historyGraphView",

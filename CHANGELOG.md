@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.5.3] - 2026-05-22
+
+VS Code UX audit follow-up (`docs/plans/2026-05-22-vscode-ux-audit.md`). Closes
+W1 (B1 + B3), W2 (B2 + P2), and W3 (P1 + P7). Brings the IDE surface into
+parity with the MCP tools shipped in 0.5.0–0.5.2 — every MCP capability around
+in-flight merges now has a click path in the SCM sidebar.
+
+### Added
+
+- **Pending Merge view** (P1, HIGH) — new conditional tree under the SCM
+  sidebar (`bpscm.pendingMergeView`). Visible only while
+  `.plastic/bpscm/last-merge.json` exists OR `cm status` reports
+  `fromMerge: true` paths the wrapper has no record for. Rows show one entry
+  per touched file (⚠ unresolved, ✓ auto-resolved, ? untracked) with the
+  source/destination revspecs and resolution direction inline. Title-bar
+  actions: Abort Merge, Clear Record, Refresh. Context-menu / inline actions:
+  Show Contributors, Diff vs Source, Diff vs Destination.
+- **`bpscm.showDiffAgainst` command** (P7, HIGH) — VS Code surface for the
+  `bpscm_workcopy_diff against=...` API shipped in 0.5.2. Right-click a
+  tracked file ("Compare With…") and pick Base / Merge source / Merge
+  destination; pinned variants (`bpscm.diffAgainstMergeSrc` /
+  `bpscm.diffAgainstMergeDst`) drive the inline-icon actions on Pending Merge
+  rows. Without these, mergeSrc/mergeDst were MCP-only.
+- **`bpscm.pendingMergeActive` context key** — set after every status poll so
+  the new view appears / disappears in step with workspace state. Drives the
+  conditional "Compare With…" entry on the SCM resource menu, too.
+- **"View Pending Merge" action on the merge result toast** — clicking it
+  focuses the new view so the user lands on the conflict list without
+  hunting through the sidebar.
+
+### W1 (0.5.3 first commit)
+
+- **B1 (HIGH) — `bpscm.revertChange` was a no-op stub.** Now routes through
+  `executeDestructiveRevert` with `tool: 'revert'`, mirroring `cleanStale`'s
+  destructive-action template (preview, bulk warning, Unity-critical warning,
+  backup-on-write). Revert now actually reverts.
+- **B3 (HIGH) — `bpscm.createLabel` defaulted to changeset 0** when the user
+  left the input empty. Now resolves HEAD via `cm wi` and surfaces it as the
+  default value (not a placeholder), refusing to fall back to 0 when HEAD
+  can't be resolved.
+
+### W2 (0.5.3 second commit)
+
+- **B2 (MED) — Branches tree existed but was never registered.** The
+  `BranchesTreeProvider` has been in the repo since 0.3; the README advertised
+  "Branch explorer" but users only ever got a QuickPick. Registered as
+  `bpscm.branchesView` in the SCM sidebar with `bpscm.refreshBranches` /
+  `bpscm.copyBranchSpec` commands, title-bar New / Refresh actions, and
+  context-menu Switch / Delete / Copy Spec.
+- **P2 (MED) — Clicking a branch row re-opened the QuickPick.** Tree-row
+  click now passes the branch name to `bpscm.switchBranch`; the command
+  short-circuits the picker when it has a name. Delete-from-tree-context
+  works without the picker, too.
+
+### Migrated (MCP backend → VS Code surface)
+
+- `bpscm_list_pending_merges` → Pending Merge tree
+- `bpscm_get_merge_contributors` → "Show Contributors" row action
+- `bpscm_abort_merge` → Abort Merge title-bar action (with modal confirm +
+  backup-aware toast)
+- `bpscm_clear_pending_merge` → Clear Record title-bar action
+- `bpscm_workcopy_diff against=...` → Compare With… / inline diff buttons
+
+### Tests
+
+- New `pendingMergeTreeProvider.test.ts` covers record-present, record-absent
+  with untracked files, and the empty-state branches.
+- New `pendingMerge.test.ts` covers abort confirm/cancel and contributor
+  lookup error paths.
+- New `diffAgainst.test.ts` covers QuickPick rendering with merge contributors,
+  base-fallback for unmatched paths, and the pinned mergeSrc/mergeDst handlers.
+
 ## [0.5.2] - 2026-05-22
 
 Follow-up wave from a second re-test of the 0.5.1 fixes against a real DA
