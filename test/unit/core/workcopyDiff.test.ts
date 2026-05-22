@@ -23,6 +23,7 @@ vi.mock('../../../src/core/cmCli', () => ({
 import { CliBackend } from '../../../src/core/backendCli';
 import { execCmWithContext } from '../../../src/core/cmCli';
 import { createPlasticContext } from '../../../src/core/context';
+import { writeFile, mkdir } from 'fs/promises';
 
 const mockExecCm = vi.mocked(execCmWithContext);
 
@@ -47,13 +48,24 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		writeFileSync(abs, content);
 	}
 
-	/** Stub `cm cat <path> --raw` to return the given content. */
+	/**
+	 * Stub cm cat → write canned content to whatever --file= path the
+	 * wrapper picks. 0.5.2 routes cat through `cm cat <path> --file=<temp>`
+	 * + fs.readFile, so the mock needs to put bytes on disk where the
+	 * wrapper expects to read them.
+	 */
 	function mockBaseContent(content: string | Buffer): void {
-		// Plastic's cat output is bytes read via Buffer.from(stdout, 'binary')
-		// — so we encode the canned content the same way the wrapper expects.
-		mockExecCm.mockResolvedValueOnce({
-			stdout: typeof content === 'string' ? content : content.toString('binary'),
-			stderr: '', exitCode: 0,
+		mockExecCm.mockImplementationOnce(async (_ctx: unknown, argv: string[]) => {
+			// Find the --file= arg, materialise the content there.
+			const fileArg = argv.find((a) => a.startsWith('--file='));
+			if (fileArg) {
+				const target = fileArg.substring('--file='.length);
+				const isRel = !target.startsWith('/') && !/^[A-Za-z]:/.test(target);
+				const absTarget = isRel ? join(workspaceRoot, target) : target;
+				await mkdir(join(absTarget, '..'), { recursive: true }).catch(() => {});
+				await writeFile(absTarget, typeof content === 'string' ? Buffer.from(content) : content);
+			}
+			return { stdout: '', stderr: '', exitCode: 0 };
 		});
 	}
 
@@ -65,7 +77,8 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		expect(result.unchanged).toBe(true);
 		expect(result.isBinary).toBe(false);
 		expect(result.diff).toBe('');
-		expect(result.workcopyBytes).toBe(result.baseBytes);
+		expect(result.workcopyBytes).toBe(result.comparisonBytes);
+		expect(result.against).toBe('base');
 	});
 
 	it('returns unified-diff text when working copy differs', async () => {
@@ -103,7 +116,7 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		expect(result.diff).toBe('');
 		// Size counters still populated so caller knows something changed
 		expect(result.workcopyBytes).toBe(7);
-		expect(result.baseBytes).toBe(6);
+		expect(result.comparisonBytes).toBe(6);
 	});
 
 	it('throws when working copy file does not exist on disk', async () => {
@@ -128,5 +141,81 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 		expect(result.unchanged).toBe(false);
 		expect(result.diff).toContain('-aaa');
 		expect(result.diff).toContain('+bbb');
+	});
+
+	// F17 — against='mergeSrc' / 'mergeDst' diffs the workcopy against a
+	// merge contributor revspec pulled from .plastic/bpscm/last-merge.json.
+
+	it('against="mergeSrc" diffs workcopy vs the src revspec from pending merge', async () => {
+		// Set up a pending-merge record with a known src/dst revspec.
+		const { writePendingMerge } = await import('../../../src/core/pendingMergeStore');
+		await writePendingMerge(workspaceRoot, {
+			sourceBranch: 'br:/main/feat',
+			targetBranch: 'br:/main',
+			strategy: 'keepSource',
+			changesetId: 100,
+			conflicts: [],
+			autoResolved: [{
+				path: '/foo.cs',
+				conflictIndex: 1,
+				srcRevSpec: 'cs:20',
+				dstRevSpec: 'cs:30',
+				baseRevSpec: 'cs:10',
+				resolution: 'source',
+			}],
+			mergedPaths: ['/foo.cs'],
+		});
+
+		// Workcopy has src-merged content; mock the src revspec fetch
+		// (which goes through catRevision → mock --file= writeback).
+		writeWorkcopy('foo.cs', 'src content (merged)\n');
+		mockBaseContent('SRC contributor content\n');
+
+		const result = await backend.getWorkcopyDiff('foo.cs', 'mergeSrc');
+		expect(result.against).toBe('mergeSrc');
+		expect(result.comparisonRevSpec).toBe('cs:20');
+		expect(result.unchanged).toBe(false);
+		// The diff label should reference src, not "base revision".
+		expect(result.diff).toContain('src (cs:20)');
+	});
+
+	it('against="mergeDst" picks the dst revspec from the record', async () => {
+		const { writePendingMerge } = await import('../../../src/core/pendingMergeStore');
+		await writePendingMerge(workspaceRoot, {
+			sourceBranch: 'br:/x', targetBranch: 'br:/y',
+			strategy: 'keepDestination', changesetId: 50,
+			conflicts: [],
+			autoResolved: [{
+				path: '/path/foo.cs', conflictIndex: 0,
+				srcRevSpec: 'cs:11', dstRevSpec: 'cs:22',
+				resolution: 'destination',
+			}],
+			mergedPaths: ['/path/foo.cs'],
+		});
+
+		writeWorkcopy('path/foo.cs', 'merged\n');
+		mockBaseContent('dst contributor\n');
+
+		const result = await backend.getWorkcopyDiff('path/foo.cs', 'mergeDst');
+		expect(result.against).toBe('mergeDst');
+		expect(result.comparisonRevSpec).toBe('cs:22');
+	});
+
+	it('against="mergeSrc" throws when no pending merge exists', async () => {
+		writeWorkcopy('foo.cs', 'workcopy\n');
+		await expect(backend.getWorkcopyDiff('foo.cs', 'mergeSrc'))
+			.rejects.toThrow(/pending merge record/);
+	});
+
+	it('against="mergeSrc" throws when path is not tracked in the merge', async () => {
+		const { writePendingMerge } = await import('../../../src/core/pendingMergeStore');
+		await writePendingMerge(workspaceRoot, {
+			sourceBranch: 'br:/a', targetBranch: 'br:/b',
+			strategy: 'keepSource', changesetId: 1,
+			conflicts: [], autoResolved: [], mergedPaths: [],
+		});
+		writeWorkcopy('foo.cs', 'wc\n');
+		await expect(backend.getWorkcopyDiff('foo.cs', 'mergeSrc'))
+			.rejects.toThrow(/not tracked in the most recent merge/);
 	});
 });

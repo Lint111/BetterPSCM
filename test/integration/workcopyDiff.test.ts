@@ -46,6 +46,6 @@ describe('getWorkcopyDiff (integration, C5)', () => {
 		fx.modifyAnchor('xxxxxxx\n');  // 8 bytes
 		const result = await fx.backend.getWorkcopyDiff(fx.anchorPath);
 		expect(result.workcopyBytes).toBe(8);
-		expect(result.baseBytes).toBeGreaterThan(0);
+		expect(result.comparisonBytes).toBeGreaterThan(0);
 	});
 });

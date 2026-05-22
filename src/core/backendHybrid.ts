@@ -12,7 +12,8 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	'resolveRevisionPaths', 'checkMergeAllowed', 'executeMerge',
 	'listBranches', 'listMerges', 'findChangesetsTouchingPath',
 	// C3 — conflict surface lives on the CLI side (local workspace state)
-	'getPendingMerge', 'getMergeContributors', 'abortMerge',
+	'getPendingMerge', 'getPendingMergeStatus', 'clearPendingMerge',
+	'getMergeContributors', 'abortMerge',
 	// C5 — workcopy diff needs local disk + cm cat
 	'getWorkcopyDiff',
 	// C6 F12 — range query implemented only on CLI

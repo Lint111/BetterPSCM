@@ -661,6 +661,7 @@ export class RestBackend implements PlasticBackend {
 		targetBranch: string,
 		comment?: string,
 		_strategy?: MergeStrategy,
+		_options?: import('./types').ExecuteMergeOptions,
 	): Promise<MergeResult> {
 		// REST API doesn't expose a strategy knob — Unity Cloud's mergeto endpoint
 		// performs an auto-resolution server-side. `_strategy` is accepted for
@@ -703,6 +704,12 @@ export class RestBackend implements PlasticBackend {
 	async getPendingMerge(): Promise<undefined> {
 		return undefined;
 	}
+	async getPendingMergeStatus(): Promise<import('./types').PendingMergeStatus> {
+		return {};
+	}
+	async clearPendingMerge(): Promise<void> {
+		// no-op — REST has nothing local to clear
+	}
 	async getMergeContributors(_path: string): Promise<MergeContributors> {
 		throw new NotSupportedError('getMergeContributors', this.name);
 	}
@@ -730,7 +737,7 @@ export class RestBackend implements PlasticBackend {
 	}
 
 	// C5 — workcopy diff is CLI-only (needs local disk read + cm cat)
-	async getWorkcopyDiff(_path: string): Promise<WorkcopyDiff> {
+	async getWorkcopyDiff(_path: string, _against?: import('./types').WorkcopyDiffAgainst): Promise<WorkcopyDiff> {
 		throw new NotSupportedError('getWorkcopyDiff', this.name);
 	}
 

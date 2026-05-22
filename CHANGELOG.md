@@ -1,5 +1,74 @@
 # Changelog
 
+## [0.5.2] - 2026-05-22
+
+Follow-up wave from a second re-test of the 0.5.1 fixes against a real DA
+merge. Closes F14–F17 from `friction-plastic-scm-mcp.md` AND promotes three
+MCP-only behaviors (F7 Unity-reimport warning, F13 protectedPaths guard, F14
+stale-merge detection) into the backend so the VS Code merge command surfaces
+them too. Net surface bump: 23 → 24 MCP tools (new `bpscm_clear_pending_merge`).
+
+### Added
+
+- **`backend.getPendingMergeStatus()`** — F14 (0.5.2). Returns
+  `{ record?, untrackedMergeFiles? }`. When no `.plastic/bpscm/last-merge.json`
+  exists but cm status reports `fromMerge: true` paths, the new
+  `untrackedMergeFiles` field lists them so callers learn the workspace has
+  unrecorded merge state (pre-0.5.0 merge, manual delete, MCP server reconnect).
+- **`backend.clearPendingMerge()`** — F14. Idempotent delete of the persisted
+  record. Used by both `bpscm_clear_pending_merge` and any future VS Code
+  reset-merge-tracking command.
+- **`bpscm_clear_pending_merge` MCP tool** — explicit reset path.
+- **`against` param on `bpscm_workcopy_diff`** (F17, HIGH). `'base'` (default,
+  pre-0.5.2 behavior) compares workcopy to base. `'mergeSrc'` / `'mergeDst'`
+  fetch the corresponding contributor's revspec from the persisted merge
+  record and diff against it — answers "what src-side changes did the
+  auto-resolution drop?". Response shape gains `against`, `comparisonBytes`,
+  optional `comparisonRevSpec` (renames the old `baseBytes` to the more
+  general `comparisonBytes`).
+- **`levelOfDetail` param on `bpscm_merge` preview** (F16, MED). `'summary'`
+  (default) drops `sourceOnlyChanges` / `directoryOps` arrays so a 300-path
+  merge preview stays within the tool-output cap; counts are still surfaced
+  via `sourceOnlyCount` / `directoryOpsCount`. `'full'` returns the complete
+  MergeReport.
+
+### Migrated (MCP-only → backend, surfaces to VS Code too)
+
+- **F7 Unity-reimport warning** — `MergeResult.unityReimportWarning` populated
+  by `backend.executeMerge` whenever the merge touched
+  Unity-reimport-triggering extensions (.cs / .shader / .compute / .mat /
+  .asset + the Unity-critical set) or exceeded the bulk threshold. The VS
+  Code merge command now shows a `vscode.window.showWarningMessage` with
+  the same wording the MCP tool returned in 0.5.0.
+- **F13 protectedPaths guard** — `backend.executeMerge` accepts
+  `{ protectedPaths, protectedPathsAction }` in a new `options` arg and
+  returns `protectedPathsViolations` / `aborted` / `abortReason` in
+  `MergeResult`. MCP tool delegates instead of running the check itself.
+  VS Code merge command surfaces violations via a warning toast.
+- **F14 stale-merge-record detection** — `getPendingMergeStatus` (above).
+
+### Fixed
+
+- **F15 — `bpscm_changesets_on_branch limit=N` threw "Unexpected option --limit"**
+  (LOW). `cm find` doesn't support `--limit`; the wrapper now slices the
+  result client-side. Unit-test argv assertion flipped from "must contain
+  --limit" to "must NOT contain --limit", plus a new test that verifies the
+  client-side slice when the row count exceeds the requested limit.
+- **`getBaseRevisionContent` had the same UTF-8 truncation bug as
+  `getFileContent`** — both produced garbled bytes for non-ASCII files via
+  `Buffer.from(stdout, 'binary')`. Now routes through the same
+  `cm cat --file=<temp>` path as `getFileContent`, fixing backup creation
+  and the base side of every workcopy diff for Japanese / Chinese / Korean /
+  non-ASCII Latin files. Spotted while migrating F17 (which exposed the
+  base path to the same scrutiny).
+
+### Tests
+
+- Unit suite gains 6 new tests across F7/F13/F14/F15/F17 (~684 total).
+  Updated existing assertions where field shapes changed (`baseBytes` →
+  `comparisonBytes`, `--limit` argv expectation).
+- Integration suite unchanged (still 48/48).
+
 ## [0.5.1] - 2026-05-22
 
 Hotfix for the first user-reported issue on 0.5.0 — thanks @zzxiang

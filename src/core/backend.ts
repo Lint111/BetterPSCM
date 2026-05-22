@@ -5,7 +5,8 @@ import type {
 	CreateReviewParams, CreateCommentParams, ReviewStatus,
 	LabelInfo, CreateLabelParams, FileHistoryEntry, BlameLine,
 	MergeReport, MergeResult, MergeLink, MergeStrategy, MergeContributors, AbortMergeResult,
-	WorkcopyDiff,
+	ExecuteMergeOptions,
+	WorkcopyDiff, WorkcopyDiffAgainst, PendingMergeStatus,
 	LockRuleInfo, LockInfo,
 } from './types';
 
@@ -151,7 +152,7 @@ export interface PlasticBackend {
 	 * diff tool by default. This method is the headless replacement —
 	 * agents should call `bpscm_workcopy_diff` instead of shelling out.
 	 */
-	getWorkcopyDiff(path: string): Promise<WorkcopyDiff>;
+	getWorkcopyDiff(path: string, against?: WorkcopyDiffAgainst): Promise<WorkcopyDiff>;
 
 	// ── Merges ───────────────────────────────────────────────────────
 
@@ -177,6 +178,7 @@ export interface PlasticBackend {
 		targetBranch: string,
 		comment?: string,
 		strategy?: MergeStrategy,
+		options?: ExecuteMergeOptions,
 	): Promise<MergeResult>;
 
 	/**
@@ -186,6 +188,23 @@ export interface PlasticBackend {
 	 * the REST backend returns undefined since the record is local state.
 	 */
 	getPendingMerge(): Promise<import('./pendingMergeStore').PendingMergeRecord | undefined>;
+
+	/**
+	 * Richer variant of `getPendingMerge` that ALSO detects "workspace has
+	 * merge state but no record" — F14 (0.5.2). Returns the record when
+	 * present, plus an `untrackedMergeFiles` list when cm status reports
+	 * `fromMerge: true` paths that the wrapper has no record for. VS Code
+	 * commands and MCP tools both consume this so the merge-status surface
+	 * stays consistent.
+	 */
+	getPendingMergeStatus(): Promise<import('./types').PendingMergeStatus>;
+
+	/**
+	 * Delete `.plastic/bpscm/last-merge.json`. Idempotent. F14 (0.5.2) —
+	 * provides an explicit reset path for callers (UI command, MCP tool)
+	 * when the persisted record is stale.
+	 */
+	clearPendingMerge(): Promise<void>;
 
 	/**
 	 * Resolve a single file's merge contributors from the persisted record.

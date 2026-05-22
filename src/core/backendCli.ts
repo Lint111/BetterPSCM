@@ -40,12 +40,15 @@ import type {
 	MergeContributors,
 	AbortMergeResult,
 	WorkcopyDiff,
+	WorkcopyDiffAgainst,
 	LockRuleInfo,
 	LockInfo,
 } from './types';
 import { NotSupportedError } from './types';
 import { parseMergePreview, parseMergeExecute, MergeParseError } from './mergeParser';
 import { writePendingMerge, readPendingMerge, clearPendingMerge } from './pendingMergeStore';
+import { buildMergeUnityReimportWarning } from './destructiveOps';
+import { findProtectedPathViolations } from '../util/protectedPaths';
 
 const CM_CHANGE_TYPE_MAP: Record<string, StatusChangeType> = {
 	PR: 'private',
@@ -587,6 +590,13 @@ export class CliBackend implements PlasticBackend {
 	): Promise<ChangesetInfo[]> {
 		// F12: dedicated range query so callers don't have to write `cm find changeset where ...`
 		// by hand. We use the same record-shape + ISO date format as listChangesets.
+		//
+		// F15 fix (0.5.2): `cm find` does NOT support a `--limit` flag — the 0.5.0
+		// implementation passed it and got `Unexpected option --limit` back. We
+		// fetch the full result and slice client-side. Cheap for the common case
+		// (branch-scoped + range-bounded queries return ≤ a few hundred rows);
+		// for repos where this matters we'd add a server-side limit clause to
+		// the `where` query if Plastic ever supports `LIMIT` in there.
 		const escapedBranch = branch.replace(/'/g, "''");
 		const clauses: string[] = [`branch='${escapedBranch}'`];
 		if (options?.since !== undefined) clauses.push(`changesetid >= ${options.since}`);
@@ -599,15 +609,16 @@ export class CliBackend implements PlasticBackend {
 			'--dateformat=yyyy-MM-ddTHH:mm:ssK',
 			'--nototal',
 		];
-		if (options?.limit !== undefined && options.limit > 0) {
-			args.push(`--limit=${options.limit}`);
-		}
 		const result = await this._execCm(args);
 		if (result.exitCode !== 0) {
 			throw new Error(`cm find changeset failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 		}
 		const records = result.stdout.split('@@CS@@').slice(1);
-		return records.map(parseChangesetRecord).filter((c): c is ChangesetInfo => c !== undefined);
+		const all = records.map(parseChangesetRecord).filter((c): c is ChangesetInfo => c !== undefined);
+		if (options?.limit !== undefined && options.limit > 0 && all.length > options.limit) {
+			return all.slice(0, options.limit);
+		}
+		return all;
 	}
 
 	async listMerges(): Promise<MergeLink[]> {
@@ -1106,25 +1117,75 @@ export class CliBackend implements PlasticBackend {
 		return paths;
 	}
 
-	// Phase 7 — get base revision content for backup
+	// Phase 7 — get base revision content for backup.
+	//
+	// 0.5.2 (F17 follow-up): routes through the same byte-accurate
+	// `catRevision` path as getFileContent. The previous implementation used
+	// `cm cat <path> --raw` + `Buffer.from(stdout, 'binary')` which corrupted
+	// multi-byte UTF-8 the same way getFileContent did (GitHub #1). Anything
+	// that depended on getBaseRevisionContent — backup file contents in
+	// `executeDestructiveRevert`, base-side bytes in `getWorkcopyDiff` — was
+	// silently degraded for non-ASCII files. Unified through catRevision so
+	// both call sites benefit from the `--file=<temp>` round trip.
 	async getBaseRevisionContent(path: string): Promise<Buffer | null> {
-		const result = await this._execCm(['cat', path, '--raw'], 10 * 1024 * 1024);
-		if (result.exitCode === 0) {
-			return Buffer.from(result.stdout, 'binary');
-		}
-		return null;
+		const bytes = await this.catRevision(path, path);
+		return bytes ? Buffer.from(bytes) : null;
 	}
 
 	// C5 — Headless-safe working-copy diff (replaces the unsafe `cm diff <path>`
-	// spawn that C1's guard rejects). Fetches base via `cm cat`, reads workcopy
-	// from disk, produces unified-diff text via the `diff` package.
-	async getWorkcopyDiff(path: string): Promise<WorkcopyDiff> {
-		const base = await this.getBaseRevisionContent(path);
-		if (!base) {
-			throw new Error(`Could not fetch base revision for "${path}". File may be private or the path is wrong.`);
+	// spawn that C1's guard rejects). 0.5.2 adds `against` for F17: lets
+	// callers compare workcopy against a merge contributor (src/dst) instead
+	// of the workspace base, so post-merge auditing can answer "what src-side
+	// changes did the auto-resolution drop?".
+	async getWorkcopyDiff(path: string, against: WorkcopyDiffAgainst = 'base'): Promise<WorkcopyDiff> {
+		// Resolve the comparison side — either the workspace base (default)
+		// or a contributor revspec from the persisted last-merge record.
+		let comparison: Buffer;
+		let comparisonRevSpec: string | undefined;
+		let label: string;
+
+		if (against === 'base') {
+			const base = await this.getBaseRevisionContent(path);
+			if (!base) {
+				throw new Error(`Could not fetch base revision for "${path}". File may be private or the path is wrong.`);
+			}
+			comparison = base;
+			label = 'base revision';
+		} else {
+			// F17: look up the path in the persisted merge record, fetch the
+			// requested contributor's content via getFileContent.
+			const root = this._workspaceRoot();
+			if (!root) {
+				throw new Error(`against='${against}' requires a workspace root.`);
+			}
+			const record = await readPendingMerge(root);
+			if (!record) {
+				throw new Error(`against='${against}' requires a pending merge record. Run executeMerge first or pass against='base'.`);
+			}
+			const all = [...record.conflicts, ...record.autoResolved];
+			const norm = (p: string): string => p.toLowerCase().replace(/\\/g, '/');
+			const target = norm(path);
+			const conflict = all.find((c) =>
+				norm(c.path) === target ||
+				norm(c.path).endsWith('/' + target) ||
+				target.endsWith('/' + norm(c.path)),
+			);
+			if (!conflict) {
+				throw new Error(
+					`Path "${path}" is not tracked in the most recent merge. ` +
+					`Available: ${all.map((c) => c.path).join(', ') || '(none)'}`,
+				);
+			}
+			comparisonRevSpec = against === 'mergeSrc' ? conflict.srcRevSpec : conflict.dstRevSpec;
+			const bytes = await this.getFileContent(comparisonRevSpec);
+			if (!bytes) {
+				throw new Error(`Could not fetch ${comparisonRevSpec} for "${conflict.path}".`);
+			}
+			comparison = Buffer.from(bytes);
+			label = against === 'mergeSrc' ? `src (${comparisonRevSpec})` : `dst (${comparisonRevSpec})`;
 		}
 
-		// Read working copy from disk. We honor the scoped workspace root so
+		// Read working copy from disk. Honor the scoped workspace root so
 		// callers can pass either workspace-relative or absolute paths.
 		const wsRoot = this._workspaceRoot();
 		const { readFile } = await import('fs/promises');
@@ -1138,23 +1199,25 @@ export class CliBackend implements PlasticBackend {
 			throw new Error(`Could not read working copy at "${absPath}": ${err instanceof Error ? err.message : String(err)}`);
 		}
 
+		const baseResult = {
+			path,
+			against,
+			workcopyBytes: workcopy.length,
+			comparisonBytes: comparison.length,
+			...(comparisonRevSpec ? { comparisonRevSpec } : {}),
+		};
+
 		// Byte-identical → no diff to produce.
-		if (workcopy.equals(base)) {
-			return {
-				path, unchanged: true, isBinary: false,
-				diff: '', workcopyBytes: workcopy.length, baseBytes: base.length,
-			};
+		if (workcopy.equals(comparison)) {
+			return { ...baseResult, unchanged: true, isBinary: false, diff: '' };
 		}
 
 		// Binary heuristic: a NUL byte in the first 8 KB of either side means
 		// we won't try to produce text diff (output would be garbage). The
 		// caller still learns that something changed via `unchanged: false`.
-		const looksBinary = hasNullByte(workcopy.subarray(0, 8192)) || hasNullByte(base.subarray(0, 8192));
+		const looksBinary = hasNullByte(workcopy.subarray(0, 8192)) || hasNullByte(comparison.subarray(0, 8192));
 		if (looksBinary) {
-			return {
-				path, unchanged: false, isBinary: true,
-				diff: '', workcopyBytes: workcopy.length, baseBytes: base.length,
-			};
+			return { ...baseResult, unchanged: false, isBinary: true, diff: '' };
 		}
 
 		// Unified-diff via the `diff` package. Use the same path on both sides
@@ -1163,15 +1226,12 @@ export class CliBackend implements PlasticBackend {
 		const patch = createTwoFilesPatch(
 			path,
 			path,
-			base.toString('utf8'),
+			comparison.toString('utf8'),
 			workcopy.toString('utf8'),
-			'base revision',
+			label,
 			'working copy',
 		);
-		return {
-			path, unchanged: false, isBinary: false,
-			diff: patch, workcopyBytes: workcopy.length, baseBytes: base.length,
-		};
+		return { ...baseResult, unchanged: false, isBinary: false, diff: patch };
 	}
 
 	// Phase 5 — Merges
@@ -1218,6 +1278,7 @@ export class CliBackend implements PlasticBackend {
 		targetBranch: string,
 		comment?: string,
 		strategy: MergeStrategy = 'threeWayAuto',
+		options: import('./types').ExecuteMergeOptions = {},
 	): Promise<MergeResult> {
 		// Preview-first guard: refuse to execute conflicting merges under any
 		// strategy that doesn't EXPLICITLY tell cm how to resolve text conflicts.
@@ -1244,17 +1305,42 @@ export class CliBackend implements PlasticBackend {
 		//   - threeWayAuto / manual : run checkMergeAllowed, return conflicts if
 		//                              any exist, only execute when preview is clean.
 		const needsPreflightConflictCheck = strategy === 'manual' || strategy === 'threeWayAuto';
-		if (needsPreflightConflictCheck) {
-			const preview = await this.checkMergeAllowed(sourceBranch, targetBranch);
-			if (preview.conflicts.length > 0) {
+		const needsProtectedPathsCheck = !!(options.protectedPaths && options.protectedPaths.length > 0);
+		const wantPreview = needsPreflightConflictCheck || needsProtectedPathsCheck;
+		let preview: MergeReport | undefined;
+		let protectedPathsViolations: string[] | undefined;
+
+		if (wantPreview) {
+			preview = await this.checkMergeAllowed(sourceBranch, targetBranch);
+			// F13 (0.5.2 migration): run protectedPaths check inside the
+			// backend so VS Code commands and MCP tools both get the guard.
+			if (needsProtectedPathsCheck && options.protectedPaths) {
+				protectedPathsViolations = findProtectedPathViolations(preview, options.protectedPaths);
+				if (protectedPathsViolations.length > 0 && options.protectedPathsAction === 'abort') {
+					return {
+						changesetId: 0,
+						conflicts: [],
+						autoResolved: [],
+						mergedPaths: [],
+						protectedPathsViolations,
+						aborted: true,
+						abortReason: `Merge would delete ${protectedPathsViolations.length} path(s) matching protectedPaths globs. Aborted per protectedPathsAction='abort'.`,
+					};
+				}
+			}
+			if (needsPreflightConflictCheck && preview.conflicts.length > 0) {
 				return {
 					changesetId: 0,
 					conflicts: preview.conflicts,
 					autoResolved: [],
 					mergedPaths: [],
+					...(protectedPathsViolations && protectedPathsViolations.length > 0
+						? { protectedPathsViolations }
+						: {}),
 				};
 			}
-			// No conflicts — fall through and execute the merge cleanly.
+			// No conflicts (or strategy is keepSource/keepDestination which
+			// always executes) — fall through to execute.
 		}
 
 		const args = ['merge', sourceBranch, '--to=' + targetBranch, '--merge'];
@@ -1316,6 +1402,14 @@ export class CliBackend implements PlasticBackend {
 			});
 		}
 
+		// F7 (0.5.2 migration): Unity reimport warning lives in MergeResult
+		// now so VS Code and MCP both surface it without duplicating logic.
+		const unityReimportWarning = buildMergeUnityReimportWarning(mergeResult.mergedPaths);
+		if (unityReimportWarning) mergeResult.unityReimportWarning = unityReimportWarning;
+		if (protectedPathsViolations && protectedPathsViolations.length > 0) {
+			mergeResult.protectedPathsViolations = protectedPathsViolations;
+		}
+
 		return mergeResult;
 	}
 
@@ -1325,6 +1419,34 @@ export class CliBackend implements PlasticBackend {
 		const root = this._workspaceRoot();
 		if (!root) return undefined;
 		return readPendingMerge(root);
+	}
+
+	async getPendingMergeStatus(): Promise<import('./types').PendingMergeStatus> {
+		const record = await this.getPendingMerge();
+		if (record) return { record };
+		// F14: even without a record, peek at status to detect "workspace has
+		// merge state but no tracking" — e.g. a pre-0.5.0 merge or a manual
+		// record deletion. Reuses the F3-parser's fromMerge flag.
+		try {
+			const status = await this.getStatus(false);
+			const untrackedMergeFiles = status.changes
+				.filter((c) => c.fromMerge)
+				.map((c) => c.path);
+			if (untrackedMergeFiles.length > 0) {
+				return { untrackedMergeFiles };
+			}
+		} catch {
+			// Status check is best-effort — return the bare empty status.
+		}
+		return {};
+	}
+
+	async clearPendingMerge(): Promise<void> {
+		const root = this._workspaceRoot();
+		if (!root) {
+			throw new Error('Cannot clear pending merge: workspace root unknown.');
+		}
+		await clearPendingMerge(root);
 	}
 
 	async getMergeContributors(path: string): Promise<MergeContributors> {

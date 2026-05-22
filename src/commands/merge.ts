@@ -96,6 +96,22 @@ export function registerMergeCommands(
 					);
 				}
 
+				// 0.5.2: surface F7 Unity-reimport + F13 protectedPaths warnings
+				// that backend.executeMerge now attaches to MergeResult so the
+				// VS Code experience matches the MCP one.
+				if (result.unityReimportWarning) {
+					vscode.window.showWarningMessage(result.unityReimportWarning);
+				}
+				if (result.protectedPathsViolations && result.protectedPathsViolations.length > 0) {
+					const first = result.protectedPathsViolations.slice(0, 5).join(', ');
+					const more = result.protectedPathsViolations.length > 5
+						? ` (+${result.protectedPathsViolations.length - 5} more)`
+						: '';
+					vscode.window.showWarningMessage(
+						`Merge touched protected path(s): ${first}${more}`,
+					);
+				}
+
 				await provider.refresh();
 			} catch (err) {
 				logError('Merge failed', err);

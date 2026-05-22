@@ -313,6 +313,43 @@ export interface MergeResult {
 	conflicts: MergeConflictInfo[];
 	autoResolved: MergeConflictInfo[];
 	mergedPaths: string[];
+	/**
+	 * Populated when the merge touched Unity-reimport-triggering extensions
+	 * (.cs / .shader / .compute / .mat / .asset + the Unity-critical set) OR
+	 * exceeded the bulk threshold. F7 — moved from the MCP handler into the
+	 * backend in 0.5.2 so the VS Code merge command also surfaces the warning.
+	 */
+	unityReimportWarning?: string;
+	/**
+	 * Paths the merge would have deleted that match a `protectedPaths` glob
+	 * supplied to `executeMerge`. F13 — moved from the MCP handler into the
+	 * backend in 0.5.2 so VS Code and MCP callers see consistent behavior.
+	 */
+	protectedPathsViolations?: string[];
+	/**
+	 * True when the merge was refused before execute (currently the
+	 * `protectedPaths` + `protectedPathsAction='abort'` path). When set,
+	 * `changesetId` is 0 and `mergedPaths` is empty.
+	 */
+	aborted?: boolean;
+	/** Human-readable explanation when `aborted: true`. */
+	abortReason?: string;
+}
+
+/**
+ * Optional preflight knobs accepted by `executeMerge`. Centralises features
+ * that 0.5.0–0.5.2 originally lived only in the MCP server's handler so the
+ * VS Code merge command and any future caller get them for free.
+ */
+export interface ExecuteMergeOptions {
+	/**
+	 * F13 — glob patterns. If the merge would delete a matching path, the
+	 * result carries `protectedPathsViolations`. With
+	 * `protectedPathsAction: 'abort'`, the merge is refused before execute
+	 * and `aborted: true` is set instead.
+	 */
+	protectedPaths?: string[];
+	protectedPathsAction?: 'warn' | 'abort';
 }
 
 /**
@@ -354,6 +391,23 @@ export interface MergeLink {
 }
 
 /**
+ * Result of `getPendingMergeStatus`. Surfaces both the canonical pending-merge
+ * record (when `executeMerge` wrote one) AND any "untracked merge state" left
+ * over in the workspace — files that `cm status` reports as `fromMerge: true`
+ * without a corresponding `.plastic/bpscm/last-merge.json`. F14 fix (0.5.2).
+ */
+export interface PendingMergeStatus {
+	/** The persisted record from `.plastic/bpscm/last-merge.json`, or undefined. */
+	record?: import('./pendingMergeStore').PendingMergeRecord;
+	/**
+	 * Workspace files cm reports as merge-touched (suffix "Merge from N") that
+	 * the wrapper has no record for. Populated only when `record` is undefined
+	 * AND such files exist — i.e. the workspace has untracked merge state.
+	 */
+	untrackedMergeFiles?: string[];
+}
+
+/**
  * Structured contributor info for a single merge conflict, returned by
  * `bpscm_get_merge_contributors`. Derived from the persisted last-merge
  * record; callers can use `getFileContent(revspec)` to fetch the actual
@@ -370,15 +424,33 @@ export interface MergeContributors {
 }
 
 /**
+ * What `bpscm_workcopy_diff` compares against. F17 fix (0.5.2): adds
+ * mergeSrc / mergeDst so callers can see exactly which lines came from
+ * each merge contributor after an auto-resolved merge.
+ *
+ *   - 'base'      — workcopy vs the workspace's base revision (default,
+ *                   pre-0.5.2 behavior — answers "what did I change locally?").
+ *   - 'mergeSrc'  — workcopy vs the src-side revspec from last-merge.json
+ *                   (answers "what src-side changes are NOT in my workcopy?").
+ *   - 'mergeDst'  — workcopy vs the dst-side revspec from last-merge.json
+ *                   (answers "what dst-side changes did the merge keep / drop?").
+ *
+ * mergeSrc/mergeDst require a tracked pending merge — the path must appear
+ * in conflicts[] or autoResolved[] of `.plastic/bpscm/last-merge.json`.
+ */
+export type WorkcopyDiffAgainst = 'base' | 'mergeSrc' | 'mergeDst';
+
+/**
  * Result of `bpscm_workcopy_diff`. Unified-diff text comparing a file's
- * working copy to its base revision. Mirrors what `git diff <path>` would
- * produce. C5 — fills the headless-safe gap left by C1's guard rejecting
- * bare `cm diff <path>` working-copy invocations.
+ * working copy to its base revision (or a merge contributor). Mirrors
+ * what `git diff <path>` would produce. C5 + F17.
  */
 export interface WorkcopyDiff {
 	/** Workspace-relative path that was diffed. */
 	path: string;
-	/** True when no diff was produced because the file is byte-identical to base. */
+	/** Which contributor the workcopy was compared against. */
+	against: WorkcopyDiffAgainst;
+	/** True when no diff was produced because the file is byte-identical to the comparison side. */
 	unchanged: boolean;
 	/** True when the file is detected as binary; diff text is empty in this case. */
 	isBinary: boolean;
@@ -386,8 +458,10 @@ export interface WorkcopyDiff {
 	diff: string;
 	/** Size of the workspace file in bytes. */
 	workcopyBytes: number;
-	/** Size of the base revision in bytes. */
-	baseBytes: number;
+	/** Size of the comparison-side revision in bytes. */
+	comparisonBytes: number;
+	/** Revspec used for the comparison side when `against !== 'base'`. */
+	comparisonRevSpec?: string;
 }
 
 /**

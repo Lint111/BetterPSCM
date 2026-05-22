@@ -209,8 +209,9 @@ export async function executeMerge(
 	targetBranch: string,
 	comment?: string,
 	strategy?: MergeStrategy,
+	options?: import('./types').ExecuteMergeOptions,
 ): Promise<MergeResult> {
-	const result = await getBackend().executeMerge(sourceBranch, targetBranch, comment, strategy);
+	const result = await getBackend().executeMerge(sourceBranch, targetBranch, comment, strategy, options);
 	branchCache.clear();
 	branchListCache.clear();
 	return result;

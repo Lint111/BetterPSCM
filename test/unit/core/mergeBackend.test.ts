@@ -260,4 +260,65 @@ describe('CliBackend.executeMerge', () => {
 		mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
 		await expect(backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource')).rejects.toThrow(/failed/);
 	});
+
+	// 0.5.2: F7 + F13 logic was migrated from the MCP handler into
+	// backend.executeMerge so VS Code commands get the same warnings.
+
+	it('attaches unityReimportWarning to MergeResult when .cs paths are touched (F7)', async () => {
+		const stdout = [
+			'APPLY|ADD|/src/Player.cs\\n',
+			'CHANGESET|cs:50@/main/feat@repo@srv\\n',
+		].join('\n');
+		mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+		expect(result.unityReimportWarning).toBeDefined();
+		expect(result.unityReimportWarning).toContain('Unity reimport');
+	});
+
+	it('does NOT attach unityReimportWarning when no reimport-triggering files (F7)', async () => {
+		const stdout = [
+			'APPLY|ADD|/docs/readme.md\\n',
+			'CHANGESET|cs:51@/main/feat@repo@srv\\n',
+		].join('\n');
+		mockExecCm.mockResolvedValue({ stdout, stderr: '', exitCode: 0 });
+
+		const result = await backend.executeMerge('br:/main', 'br:/feat', undefined, 'keepSource');
+		expect(result.unityReimportWarning).toBeUndefined();
+	});
+
+	it('attaches protectedPathsViolations when a deletion matches the glob (F13 warn)', async () => {
+		// Two cm calls expected: the preview (because protectedPaths is set)
+		// and the execute. Mock both.
+		const previewStdout = 'APPLY|DEL|/docs/old.md\\n';
+		const executeStdout = 'APPLY|DEL|/docs/old.md\\nCHANGESET|cs:60@/main/feat@repo@srv\\n';
+		mockExecCm
+			.mockResolvedValueOnce({ stdout: previewStdout, stderr: '', exitCode: 0 })
+			.mockResolvedValueOnce({ stdout: executeStdout, stderr: '', exitCode: 0 });
+
+		const result = await backend.executeMerge(
+			'br:/main', 'br:/feat', undefined, 'keepSource',
+			{ protectedPaths: ['docs/**'], protectedPathsAction: 'warn' },
+		);
+		expect(result.aborted).toBeUndefined();
+		expect(result.protectedPathsViolations).toEqual(['/docs/old.md']);
+	});
+
+	it('aborts before execute when protectedPathsAction="abort" hits (F13 abort)', async () => {
+		mockExecCm.mockResolvedValueOnce({
+			stdout: 'APPLY|DEL|/docs/api.md\\n',
+			stderr: '', exitCode: 0,
+		});
+
+		const result = await backend.executeMerge(
+			'br:/main', 'br:/feat', undefined, 'keepSource',
+			{ protectedPaths: ['docs/**'], protectedPathsAction: 'abort' },
+		);
+		expect(result.aborted).toBe(true);
+		expect(result.abortReason).toContain('protectedPaths');
+		expect(result.changesetId).toBe(0);
+		expect(result.protectedPathsViolations).toEqual(['/docs/api.md']);
+		// Only the preview call should have happened — no execute.
+		expect(mockExecCm).toHaveBeenCalledTimes(1);
+	});
 });

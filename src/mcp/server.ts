@@ -23,8 +23,7 @@ import { PlasticService } from '../core/service';
 import { InMemoryStagingStore } from '../core/stagingStore';
 import { BULK_OPERATION_THRESHOLD } from '../core/safety';
 import { isFileStale } from '../core/staleDetection';
-import { executeDestructiveRevert, AuditLogger, buildMergeUnityReimportWarning } from '../core/destructiveOps';
-import { findProtectedPathViolations } from '../util/protectedPaths';
+import { executeDestructiveRevert, AuditLogger } from '../core/destructiveOps';
 import { createPlasticContext, PlasticContext } from '../core/context';
 import { resolveConfig } from '../util/configResolver';
 import { initDetectedConfig } from '../util/config';
@@ -395,32 +394,43 @@ bpscm_workcopy_diff for working-copy-vs-base text diffs.`,
 	},
 );
 
-// 5b. bpscm_workcopy_diff — Working-copy-vs-base unified text diff (C5).
+// 5b. bpscm_workcopy_diff — Working-copy-vs-{base,mergeSrc,mergeDst} text diff (C5 + F17).
 server.registerTool(
 	'bpscm_workcopy_diff',
 	{
 		title: 'Working Copy Diff',
-		description: `Return a unified-diff comparing a file's working copy to its base revision.
+		description: `Return a unified-diff comparing a file's working copy to a comparison side.
 
 Mirrors the shape of "git diff <path>" — the headless-safe replacement for
 "cm.exe diff <path>", which spawns Plastic's configured diff tool and stalls
 the session (rejected by the C1 in-wrapper guard).
 
-Returns { path, unchanged, isBinary, diff, workcopyBytes, baseBytes }.
-- unchanged=true  → the file is byte-identical to base (no diff produced)
-- isBinary=true   → first 8 KB contains a NUL byte; diff text is empty but
-                     the size counters tell you the file changed
-- diff            → unified-diff text suitable for printing or further parsing
+The 'against' param selects what to compare to (default 'base'):
+- 'base'      → workcopy vs the workspace's base revision (answers
+                 "what did I change locally?"). Pre-0.5.2 behavior.
+- 'mergeSrc'  → workcopy vs the src-side contributor of the most recent merge.
+                 Pulls the revspec from .plastic/bpscm/last-merge.json; the
+                 path must be tracked in conflicts[] or autoResolved[].
+                 Use this to answer "which src-side changes did the auto-
+                 resolution drop?" (F17).
+- 'mergeDst'  → workcopy vs the dst-side contributor of the most recent merge.
+                 Use this to answer "what dst-side changes did the merge keep?".
 
-Implementation: fetches base via "cm cat <path> --raw", reads workcopy from
-disk, runs the result through the npm "diff" package's createTwoFilesPatch.`,
+Returns { path, against, unchanged, isBinary, diff, workcopyBytes,
+comparisonBytes, comparisonRevSpec? }.
+- unchanged=true  → byte-identical to the comparison side; diff is empty
+- isBinary=true   → first 8 KB contains a NUL byte; diff text is empty but
+                     size counters tell you the file changed
+- diff            → unified-diff text suitable for printing or further parsing`,
 		inputSchema: z.object({
 			path: z.string().describe('Workspace-relative or absolute path to a file in the workspace.'),
+			against: z.enum(['base', 'mergeSrc', 'mergeDst']).optional()
+				.describe('Comparison side (default: "base"). "mergeSrc"/"mergeDst" require a tracked pending merge containing this path.'),
 		}),
 	},
-	async ({ path }) => {
+	async ({ path, against }) => {
 		try {
-			const result = await backend().getWorkcopyDiff(path);
+			const result = await backend().getWorkcopyDiff(path, against);
 			return jsonResult(result);
 		} catch (err) {
 			return errorResult(err instanceof Error ? err.message : String(err));
@@ -636,7 +646,12 @@ Notes:
     deletion. Before the merge executes, the wrapper runs a preview and checks any deletion
     entries (APPLY|DEL lines) against the patterns. The protectedPathsAction switch decides
     whether a hit warns (default) or aborts. DA-style use case: pass ["docs/**"] to be
-    notified if a merge would re-de-track the project's documentation tree.`,
+    notified if a merge would re-de-track the project's documentation tree.
+  - levelOfDetail (F16, preview only): "summary" (default) returns counts + the conflict
+    list, dropping the full sourceOnlyChanges and directoryOps arrays — keeps the response
+    small (~few KB) even for 300+ path merges. "full" returns the complete MergeReport
+    including every changed/added/deleted source-only entry. Use "full" when you need to
+    audit every path the merge will touch.`,
 		inputSchema: z.object({
 			sourceBranch: z.string().describe('Source branch name'),
 			targetBranch: z.string().describe('Target branch name'),
@@ -648,48 +663,43 @@ Notes:
 				.describe('Glob patterns. If the merge would delete a matching path, warn or abort per protectedPathsAction.'),
 			protectedPathsAction: z.enum(['warn', 'abort']).optional()
 				.describe('Behavior when a protectedPaths glob hits a deletion: "warn" (default) attaches a violation list to the response; "abort" refuses to execute and returns the violation list with changesetId=0.'),
+			levelOfDetail: z.enum(['summary', 'full']).optional()
+				.describe('Preview response size — "summary" (default) drops sourceOnlyChanges/directoryOps arrays, keeps counts + conflicts; "full" returns everything. Ignored when preview=false.'),
 		}),
 	},
-	async ({ sourceBranch, targetBranch, comment, preview, mergeStrategy, protectedPaths, protectedPathsAction }) => {
+	async ({ sourceBranch, targetBranch, comment, preview, mergeStrategy, protectedPaths, protectedPathsAction, levelOfDetail }) => {
 		return withMcpLock(async () => {
 			try {
 				if (preview) {
 					const report = await backend().checkMergeAllowed(sourceBranch, targetBranch);
+					// F16: default to a summary shape so 300-path merge previews
+					// don't blow past the tool-output cap. Caller opts into the
+					// full report by passing levelOfDetail='full'.
+					const detail = levelOfDetail ?? 'summary';
+					if (detail === 'summary') {
+						return jsonResult({
+							canMerge: report.canMerge,
+							conflicts: report.conflicts,
+							conflictCount: report.conflicts.length,
+							sourceOnlyCount: report.sourceOnlyChanges.length,
+							directoryOpsCount: report.directoryOps.length,
+							changesetsToMerge: report.changesetsToMerge,
+							...(report.message ? { message: report.message } : {}),
+							_summary: 'sourceOnlyChanges and directoryOps arrays omitted — pass levelOfDetail="full" to see them.',
+						});
+					}
 					return jsonResult(report);
 				}
 
-				// F13: protectedPaths preview-check. When the caller provided
-				// patterns, run preview first and refuse the merge if any
-				// deletion would hit a protected path AND the action is 'abort'.
-				// In 'warn' mode (default), the violations are attached to the
-				// response after the merge runs so the caller can still see them.
-				let protectedPathsViolations: string[] | undefined;
-				if (protectedPaths && protectedPaths.length > 0) {
-					const previewReport = await backend().checkMergeAllowed(sourceBranch, targetBranch);
-					protectedPathsViolations = findProtectedPathViolations(previewReport, protectedPaths);
-					if (protectedPathsViolations.length > 0 && protectedPathsAction === 'abort') {
-						return jsonResult({
-							changesetId: 0,
-							conflicts: [],
-							autoResolved: [],
-							mergedPaths: [],
-							protectedPathsViolations,
-							aborted: true,
-							abortReason: `Merge would delete ${protectedPathsViolations.length} path(s) matching protectedPaths globs. Aborted per protectedPathsAction='abort'.`,
-						});
-					}
-				}
-
-				const result = await backend().executeMerge(sourceBranch, targetBranch, comment, mergeStrategy);
-				// F7: Unity-reimport warning when the merge touched .cs/.shader/etc
-				// or more than the bulk threshold of files. Same wording as clean_stale.
-				const unityReimportWarning = buildMergeUnityReimportWarning(result.mergedPaths);
-				const response: Record<string, unknown> = { ...result };
-				if (unityReimportWarning) response.unityReimportWarning = unityReimportWarning;
-				if (protectedPathsViolations && protectedPathsViolations.length > 0) {
-					response.protectedPathsViolations = protectedPathsViolations;
-				}
-				return jsonResult(response);
+				// 0.5.2: F7 (Unity reimport warning) and F13 (protectedPaths)
+				// are now done inside backend.executeMerge so VS Code commands
+				// and MCP callers both get the same behavior. We just forward
+				// the options through and surface the result verbatim.
+				const result = await backend().executeMerge(
+					sourceBranch, targetBranch, comment, mergeStrategy,
+					{ protectedPaths, protectedPathsAction },
+				);
+				return jsonResult(result);
 			} catch (err) {
 				return errorResult(err instanceof Error ? err.message : String(err));
 			}
@@ -714,14 +724,55 @@ This tool reads that record so callers can audit what the last merge did —
 especially useful given F6, where 'cm status' silently hides files that
 destination-bias auto-resolution touched.
 
-Returns { record: null } when no merge has been performed since the last
-abortMerge / clearPendingMerge.`,
+Returns:
+  - { record: <PendingMergeRecord> }     normal case
+  - { record: null }                     no merge tracked, workspace clean
+  - { record: null, untrackedMergeFiles: [...] }
+                                          F14: workspace has merge-touched
+                                          files (cm status reports "Merge from N"
+                                          on them) but no record exists. This
+                                          happens after a pre-0.5.0 merge OR
+                                          after the file was manually deleted.
+                                          Use bpscm_clear_pending_merge to
+                                          drop the record explicitly, or
+                                          accept that the wrapper can't tell
+                                          you which contributors landed where.`,
 		inputSchema: z.object({}),
 	},
 	async () => {
 		try {
-			const record = await backend().getPendingMerge();
-			return jsonResult({ record: record ?? null });
+			// 0.5.2: delegate to backend so the VS Code extension gets the same
+			// "workspace has merge state but no record" detection (F14).
+			const status = await backend().getPendingMergeStatus();
+			if (status.record) return jsonResult({ record: status.record });
+			if (status.untrackedMergeFiles && status.untrackedMergeFiles.length > 0) {
+				return jsonResult({ record: null, untrackedMergeFiles: status.untrackedMergeFiles });
+			}
+			return jsonResult({ record: null });
+		} catch (err) {
+			return errorResult(err instanceof Error ? err.message : String(err));
+		}
+	},
+);
+
+// bpscm_clear_pending_merge — Explicit reset of the persisted merge record.
+server.registerTool(
+	'bpscm_clear_pending_merge',
+	{
+		title: 'Clear Pending Merge Record',
+		description: `Delete .plastic/bpscm/last-merge.json. Idempotent — no error
+when the file is already absent.
+
+Use when the persisted record is stale (workspace has moved past the merge but
+the wrapper still has the old record) OR after manual cleanup so subsequent
+bpscm_list_pending_merges calls return cleanly. Does NOT touch the workspace
+files themselves — that's bpscm_abort_merge's job.`,
+		inputSchema: z.object({}),
+	},
+	async () => {
+		try {
+			await backend().clearPendingMerge();
+			return jsonResult({ cleared: true });
 		} catch (err) {
 			return errorResult(err instanceof Error ? err.message : String(err));
 		}

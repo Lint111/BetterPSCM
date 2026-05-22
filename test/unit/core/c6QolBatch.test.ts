@@ -172,7 +172,24 @@ describe('F12 — CliBackend.listChangesetsOnBranch', () => {
 		expect(whereArg).toContain('changesetid >= 100');
 		expect(whereArg).toContain('changesetid <= 200');
 		expect(whereArg).toContain('order by changesetid desc');
-		expect(argv).toContain('--limit=50');
+		// F15 regression guard: `cm find` doesn't support --limit. The wrapper
+		// must NOT pass it in argv (slices client-side instead).
+		expect(argv.find((a: string) => a.startsWith('--limit'))).toBeUndefined();
+	});
+
+	it('slices client-side when limit < returned-row count (F15)', async () => {
+		// cm returns 3 records; caller asked for limit=2.
+		const stdout = [
+			'@@CS@@10#/main#alice#2026-05-01T10:00:00Z#9#a',
+			'@@CS@@9#/main#alice#2026-05-01T09:00:00Z#8#b',
+			'@@CS@@8#/main#alice#2026-05-01T08:00:00Z#7#c',
+		].join('');
+		mockExecCm.mockResolvedValueOnce({ stdout, stderr: '', exitCode: 0 });
+
+		const out = await backend.listChangesetsOnBranch('/main', { limit: 2 });
+		expect(out).toHaveLength(2);
+		expect(out[0].id).toBe(10);
+		expect(out[1].id).toBe(9);
 	});
 
 	it('works with only `since` (open upper bound)', async () => {
