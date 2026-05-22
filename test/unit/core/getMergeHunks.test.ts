@@ -114,6 +114,7 @@ describe('CliBackend.getMergeHunks', () => {
 
 	it('throws when the path is not tracked in the merge', async () => {
 		mockReadPendingMerge.mockResolvedValue(RECORD);
-		await expect(backend.getMergeHunks('/Assets/UnknownFile.cs')).rejects.toThrow(/not tracked/);
+		await expect(backend.getMergeHunks('/Assets/UnknownFile.cs'))
+			.rejects.toThrow(/No conflict tracked/);
 	});
 });
