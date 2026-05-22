@@ -1,11 +1,21 @@
 # Changelog
 
-## [0.5.3] - 2026-05-22
+## [0.6.0] - 2026-05-22
 
-VS Code UX audit follow-up (`docs/plans/2026-05-22-vscode-ux-audit.md`). Closes
-W1 (B1 + B3), W2 (B2 + P2), and W3 (P1 + P7). Brings the IDE surface into
-parity with the MCP tools shipped in 0.5.0–0.5.2 — every MCP capability around
-in-flight merges now has a click path in the SCM sidebar.
+VS Code UX audit completion (`docs/plans/2026-05-22-vscode-ux-audit.md`). Six
+waves of fixes (W1–W6) closing every B/P/Y item from the audit, plus two
+correctness fixes for the diff surface itself. Brings the IDE into parity with
+the MCP tools shipped in 0.5.0–0.5.2 — every MCP capability around in-flight
+merges, conflict resolution, and workcopy diff now has a click path in the SCM
+sidebar — and lifts day-to-day polish across the board (multi-select hints,
+progress reporting, relative-date branch labels, etc.).
+
+**Headline:**
+- **Pending Merge view** for in-flight conflicts (W3)
+- **Branches tree** wired up + click-to-switch (W2)
+- **Real `Revert Change`** instead of a no-op stub (W1)
+- **Per-file progress** during `Update Workspace` (W6)
+- **Diff editor fix** so SCM/graph diffs actually show changes (post-W6)
 
 ### Added
 
@@ -30,7 +40,7 @@ in-flight merges now has a click path in the SCM sidebar.
   focuses the new view so the user lands on the conflict list without
   hunting through the sidebar.
 
-### W1 (0.5.3 first commit)
+### W1 — load-bearing bug fixes
 
 - **B1 (HIGH) — `bpscm.revertChange` was a no-op stub.** Now routes through
   `executeDestructiveRevert` with `tool: 'revert'`, mirroring `cleanStale`'s
@@ -41,7 +51,7 @@ in-flight merges now has a click path in the SCM sidebar.
   default value (not a placeholder), refusing to fall back to 0 when HEAD
   can't be resolved.
 
-### W2 (0.5.3 second commit)
+### W2 — Branches tree
 
 - **B2 (MED) — Branches tree existed but was never registered.** The
   `BranchesTreeProvider` has been in the repo since 0.3; the README advertised
@@ -63,7 +73,7 @@ in-flight merges now has a click path in the SCM sidebar.
 - `bpscm_clear_pending_merge` → Clear Record title-bar action
 - `bpscm_workcopy_diff against=...` → Compare With… / inline diff buttons
 
-### W4 (0.5.3 fourth commit)
+### W4 — common-flow polish
 
 - **P5 (paper-cut) — `Release Locks` asked users to type item IDs by hand.**
   New `backend.listLocks()` parses `cm lock list` (formatted + bare fallback);
@@ -85,7 +95,7 @@ in-flight merges now has a click path in the SCM sidebar.
   panel where CO/CP entries already render). When a pending-merge record
   exists (W3 view), also offers "View Pending Merge".
 
-### W5 (0.5.3 fifth commit)
+### W5 — same-day polish wins
 
 - **P9 (paper-cut) — Status bar `Changes` badge ran a manual refresh on
   click.** The poller already keeps that count fresh and the user almost
@@ -114,7 +124,7 @@ in-flight merges now has a click path in the SCM sidebar.
   as a QuickPick sorted newest-first, and hands off to the history graph
   on selection.
 
-### W6 (0.5.3 sixth commit)
+### W6 — pure-polish wins
 
 - **Y1 (polish) — Multi-select titles surface support.** `Stage`, `Unstage`,
   `Revert Change` → `Stage Selected`, `Unstage Selected`, `Revert Selected`
@@ -135,6 +145,31 @@ in-flight merges now has a click path in the SCM sidebar.
   shipped as a side-effect of B3 in W1: `value: head ? String(head) : ''`
   resolves HEAD via `cm wi` and pre-fills the input so the user can hit
   Enter without retyping. Marked complete for audit closure.
+
+### Fixed (post-audit)
+
+- **Diff editor showed the whole file with no change-focus or wrong
+  highlights.** Two distinct bugs, same symptom area:
+  - `diffEditor.hideUnchangedRegions.enabled` was only applied by the
+    history graph; the SCM panel `Open Changes`, the new `Compare With…`,
+    and the file-history "Diff against parent" follow-up called
+    `vscode.diff` directly. Centralised into `src/util/diffView.ts`
+    (`openDiffEditor`) so every BetterPSCM diff entry point applies the
+    setting consistently.
+  - `cm cat <path>` with no revspec returns the working copy on this cm
+    version, not the loaded base — so the SCM panel diff showed identical
+    sides. The graph changeset diff additionally returned an empty parent
+    side when `cm find revision` didn't match the stored `item` path
+    format. Fixed by resolving workspace HEAD up front and routing
+    through a new `catAtChangeset(serverPath, csId)` helper that tries
+    `revid:N`, `serverpath:/path#cs:N`, and a fuzzy `item like '%/basename'`
+    fallback before giving up. `getBaseRevisionContent` (backups + workcopy
+    diff base side) routes through the same path so backups stop using
+    working-copy bytes as the "base".
+- **`showErrorWithOutputAction` crashed test mocks** that returned a
+  non-Thenable from `showErrorMessage`. The util now guards `.then` chaining
+  so real VS Code keeps the View Output follow-up and tests that don't
+  pre-configure the mock don't fall over.
 
 ### Tests
 
