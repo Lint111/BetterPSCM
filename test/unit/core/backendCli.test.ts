@@ -338,6 +338,46 @@ describe('CliBackend', () => {
 				'checkin', '-c=my comment', '--machinereadable', '/a.ts', '/b.ts',
 			]);
 		});
+
+		// 0.6.0 follow-up: cm checkin --machinereadable on modern Plastic
+		// versions doesn't always echo the branch — the parser used to fall
+		// back to the literal string "unknown" and log "checkin result:
+		// changeset N on branch unknown". Now the parser tries
+		// getCurrentBranch() when the regex misses.
+		it('falls back to getCurrentBranch when output has no br: line', async () => {
+			mockExecCm.mockImplementation(async (argv: string[]) => {
+				if (argv[0] === 'checkin') {
+					return { stdout: 'cs:1350', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'wi') {
+					return { stdout: 'CS 1350 ...', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'find' && argv[1] === 'changeset') {
+					return {
+						stdout: '/main/development/task 897 - RMB stops working\n',
+						stderr: '',
+						exitCode: 0,
+					};
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
+			});
+
+			const result = await backend.checkin(['/foo.cs'], 'msg');
+			expect(result.changesetId).toBe(1350);
+			expect(result.branchName).toBe('/main/development/task 897 - RMB stops working');
+		});
+
+		it('parses branch names containing spaces from a br: line', async () => {
+			mockExecCm.mockResolvedValue({
+				stdout: 'NEWCS cs:1350 br:/main/development/task 897 - RMB stops working',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const result = await backend.checkin(['/foo.cs'], 'msg');
+			expect(result.changesetId).toBe(1350);
+			expect(result.branchName).toBe('/main/development/task 897 - RMB stops working');
+		});
 	});
 
 	describe('getFileContent', () => {

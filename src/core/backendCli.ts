@@ -322,7 +322,9 @@ export class CliBackend implements PlasticBackend {
 		}
 
 		const csMatch = result.stdout.match(/cs:(\d+)/);
-		const branchMatch = result.stdout.match(/(?:^|\s)br:([^\s]+)/m)
+		// Greedy match up to end-of-line so branch names containing spaces
+		// (e.g. "/main/development/task 897 - RMB stops working") parse cleanly.
+		const branchMatch = result.stdout.match(/(?:^|\s)br:(.+?)\s*$/m)
 			|| result.stdout.match(/branch\s+"?([^"\n]+)/);
 
 		if (!csMatch) {
@@ -331,9 +333,19 @@ export class CliBackend implements PlasticBackend {
 
 		log(`Checked in ${paths.length} file(s): "${comment}"`);
 
+		// When cm's machine-readable checkin output omits the branch (the
+		// default in modern cm versions), fall back to getCurrentBranch which
+		// resolves via cm wi → cm find changeset. Pre-fix this returned the
+		// string "unknown" and showed up in the output channel as
+		// "Checkin result: changeset N on branch unknown" — confusing.
+		let branchName = branchMatch?.[1]?.trim();
+		if (!branchName) {
+			branchName = (await this.getCurrentBranch().catch(() => undefined)) ?? 'unknown';
+		}
+
 		return {
 			changesetId: parseInt(csMatch[1], 10),
-			branchName: branchMatch?.[1] ?? 'unknown',
+			branchName,
 		};
 	}
 

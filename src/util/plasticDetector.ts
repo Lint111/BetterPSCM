@@ -75,9 +75,19 @@ export function detectWorkspace(workspaceRoot: string): PlasticWorkspaceInfo | u
 		const selectorInfo = parseSelector(selectorContent);
 
 		if (!selectorInfo) {
-			logError('Could not parse plastic.selector');
+			// Status polling calls detectWorkspace on every tick; logging this
+			// as an error spammed the output channel every 3 seconds. Stash
+			// a per-process "seen" flag and emit a single warn-level note —
+			// the caller's fallback (cm wi + cm find changeset) handles the
+			// resolution anyway. Reset the flag if we eventually parse the
+			// file successfully (so the next failure does get reported).
+			if (!warnedSelectorUnparseable) {
+				log(`[plasticDetector] plastic.selector layout not recognised at ${selectorFile} — using cm wi fallback for branch detection`);
+				warnedSelectorUnparseable = true;
+			}
 			return undefined;
 		}
+		warnedSelectorUnparseable = false;
 
 		const isCloud = selectorInfo.serverSpec.endsWith('@cloud');
 		let serverUrl = isCloud ? FALLBACK_CLOUD_URL : DEFAULT_LOCAL_URL;
@@ -174,6 +184,13 @@ export function detectCachedToken(serverSpec?: string): PlasticCachedToken | und
 		return undefined;
 	}
 }
+
+/**
+ * One-shot latch for the "plastic.selector unparseable" warning so a status
+ * poll firing every 3s doesn't flood the output channel with the same line.
+ * Reset whenever a parse succeeds so a later regression does get reported.
+ */
+let warnedSelectorUnparseable = false;
 
 /**
  * Resolve an org slug from unityorgs.conf using the server ID.
@@ -286,8 +303,11 @@ interface SelectorInfo {
  *       branch "/main/SomeBranch"
  */
 function parseSelector(content: string): SelectorInfo | undefined {
-	// Match: repository "OrgName/RepoName@serverId@cloud"
-	const repoMatch = content.match(/repository\s+"([^"]+)"/);
+	// Match `repository "..."` (modern Plastic) OR `rep "..."` (older cm
+	// versions). Both forms quote the spec the same way; if neither matches,
+	// the selector layout is something we don't recognise — bail and let the
+	// caller fall back to `cm wi`.
+	const repoMatch = content.match(/(?:repository|rep)\s+"([^"]+)"/);
 	if (!repoMatch) return undefined;
 
 	const repoSpec = repoMatch[1];
