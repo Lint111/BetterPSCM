@@ -364,17 +364,23 @@ describe('CliBackend', () => {
 		});
 
 		it('converts bare serverpath to workspace-relative path for cm cat', async () => {
+			// Post-0.6 (diff fix): getFileContent for bare serverpath first
+			// runs `cm wi --machinereadable` to resolve workspace HEAD so the
+			// base side comes from the loaded base, not the working copy. When
+			// wi returns nothing parseable, the code falls back to bare cm cat
+			// — which is the path this test still locks down.
 			mockExecCm.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
 			mockReadFile.mockResolvedValue(Buffer.from('base content'));
 
 			const result = await backend.getFileContent('serverpath:/Assets/Scripts/Foo.cs');
 			expect(result).toBeInstanceOf(Buffer);
 			expect(result?.toString()).toBe('base content');
-			// The cm cat call must use the relative path, not the serverpath: prefix,
-			// and the --file= flag must be present (skip-guard option also).
-			expect(mockExecCm).toHaveBeenCalled();
-			const argv = mockExecCm.mock.calls[0]![0];
-			expect(argv[0]).toBe('cat');
+			// Find the cm cat call (may not be the first — HEAD-resolution
+			// runs cm wi first, then a possible cm find revision before falling
+			// through to the bare-cat fallback we're locking here).
+			const catCall = mockExecCm.mock.calls.find((c) => c[0][0] === 'cat');
+			expect(catCall, 'expected at least one cm cat call').toBeDefined();
+			const argv = catCall![0];
 			expect(argv[1]).toBe('Assets/Scripts/Foo.cs');
 			expect(argv[2]).toMatch(/^--file=/);
 		});

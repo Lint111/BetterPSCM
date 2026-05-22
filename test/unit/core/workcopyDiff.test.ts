@@ -53,18 +53,31 @@ describe('CliBackend.getWorkcopyDiff (C5)', () => {
 	 * wrapper picks. 0.5.2 routes cat through `cm cat <path> --file=<temp>`
 	 * + fs.readFile, so the mock needs to put bytes on disk where the
 	 * wrapper expects to read them.
+	 *
+	 * Post-0.6 diff fix: getBaseRevisionContent now resolves workspace HEAD
+	 * via `cm wi` before falling back to bare cm cat. We use a default
+	 * mockImplementation that handles BOTH:
+	 *   - cm wi --machinereadable → returns empty so HEAD-resolution skips.
+	 *   - cm cat <path> --file=… → writes the canned content to disk.
+	 * Anything else returns exitCode 0 + empty so cm find revision (HEAD →
+	 * revid translation) silently fails too, falling through to bare cat.
 	 */
 	function mockBaseContent(content: string | Buffer): void {
-		mockExecCm.mockImplementationOnce(async (_ctx: unknown, argv: string[]) => {
-			// Find the --file= arg, materialise the content there.
-			const fileArg = argv.find((a) => a.startsWith('--file='));
-			if (fileArg) {
-				const target = fileArg.substring('--file='.length);
-				const isRel = !target.startsWith('/') && !/^[A-Za-z]:/.test(target);
-				const absTarget = isRel ? join(workspaceRoot, target) : target;
-				await mkdir(join(absTarget, '..'), { recursive: true }).catch(() => {});
-				await writeFile(absTarget, typeof content === 'string' ? Buffer.from(content) : content);
+		mockExecCm.mockImplementation(async (_ctx: unknown, argv: string[]) => {
+			const verb = argv[0];
+			if (verb === 'cat') {
+				const fileArg = argv.find((a) => a.startsWith('--file='));
+				if (fileArg) {
+					const target = fileArg.substring('--file='.length);
+					const isRel = !target.startsWith('/') && !/^[A-Za-z]:/.test(target);
+					const absTarget = isRel ? join(workspaceRoot, target) : target;
+					await mkdir(join(absTarget, '..'), { recursive: true }).catch(() => {});
+					await writeFile(absTarget, typeof content === 'string' ? Buffer.from(content) : content);
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
 			}
+			// cm wi / cm find revision / etc. — return empty so the HEAD
+			// resolution path bows out gracefully and we land on bare cat.
 			return { stdout: '', stderr: '', exitCode: 0 };
 		});
 	}
