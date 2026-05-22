@@ -24,6 +24,8 @@ export const COMMANDS = {
 	switchBranch: 'bpscm.switchBranch',
 	createBranch: 'bpscm.createBranch',
 	deleteBranch: 'bpscm.deleteBranch',
+	refreshBranches: 'bpscm.refreshBranches',
+	copyBranchSpec: 'bpscm.copyBranchSpec',
 	mergeTo: 'bpscm.mergeTo',
 	createCodeReview: 'bpscm.createCodeReview',
 	openCodeReview: 'bpscm.openCodeReview',

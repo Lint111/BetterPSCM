@@ -31,11 +31,14 @@ export class BranchesTreeProvider implements vscode.TreeDataProvider<BranchTreeI
 		item.iconPath = element.branch.isCurrent
 			? new vscode.ThemeIcon('check')
 			: new vscode.ThemeIcon('git-branch');
-		// Clicking a non-current branch triggers switch
+		// W2 (0.5.3) — clicking a non-current branch passes the branch name to
+		// switchBranch so it short-circuits the QuickPick. Pre-W2, the command
+		// was invoked with no args and re-opened the picker.
 		if (!element.branch.isCurrent) {
 			item.command = {
 				command: COMMANDS.switchBranch,
 				title: 'Switch to Branch',
+				arguments: [element.branch.name],
 			};
 		}
 		return item;

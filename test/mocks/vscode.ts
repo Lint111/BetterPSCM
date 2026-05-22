@@ -235,6 +235,15 @@ export const commands = {
 	executeCommand: vi.fn(),
 };
 
+// --- env (clipboard, etc.) ---
+
+export const env = {
+	clipboard: {
+		writeText: vi.fn(),
+		readText: vi.fn(),
+	},
+};
+
 // --- Disposable ---
 
 export class Disposable {

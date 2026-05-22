@@ -21,6 +21,7 @@ import { registerAuthCommands } from './commands/auth';
 import { registerLockCommands } from './commands/lock';
 import { McpServerManager } from './mcp/manager';
 import { registerMcpServerDefinition } from './mcp/definitionProvider';
+import { BranchesTreeProvider } from './views/branchesTreeProvider';
 import { CodeReviewsTreeProvider } from './views/codeReviewsTreeProvider';
 import { ReviewCommentsTreeProvider } from './views/reviewCommentsTreeProvider';
 import { ReviewNavigationController } from './providers/reviewNavigationController';
@@ -262,6 +263,24 @@ async function setupProvider(context: vscode.ExtensionContext): Promise<void> {
 	registerMergeCommands(context, provider);
 	registerLabelCommands(context);
 	registerLockCommands(context);
+
+	// W2 (0.5.3): register the branches tree view. The provider has existed
+	// since 0.3 but was never wired up — README advertised "Branch explorer"
+	// while users only ever saw a QuickPick. Hook onDidChangeBranch +
+	// onDidChangeStatus so the tree refreshes when the active branch flips
+	// (whether via our switch command or an external change picked up by the
+	// poll).
+	const branchesTree = new BranchesTreeProvider();
+	disposables.add(branchesTree);
+	context.subscriptions.push(
+		vscode.window.createTreeView('bpscm.branchesView', {
+			treeDataProvider: branchesTree,
+		}),
+	);
+	disposables.add(provider.onDidChangeBranch(() => branchesTree.refresh()));
+	context.subscriptions.push(
+		vscode.commands.registerCommand(COMMANDS.refreshBranches, () => branchesTree.refresh()),
+	);
 
 	// Register code reviews tree view
 	const codeReviewsTree = new CodeReviewsTreeProvider();

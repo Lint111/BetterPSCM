@@ -128,6 +128,17 @@
         "category": "BetterPSCM"
       },
       {
+        "command": "bpscm.refreshBranches",
+        "title": "Refresh Branches",
+        "icon": "$(refresh)",
+        "category": "BetterPSCM"
+      },
+      {
+        "command": "bpscm.copyBranchSpec",
+        "title": "Copy Branch Spec",
+        "category": "BetterPSCM"
+      },
+      {
         "command": "bpscm.mergeTo",
         "title": "Merge To...",
         "category": "BetterPSCM"
@@ -309,6 +320,21 @@
       ],
       "view/item/context": [
         {
+          "command": "bpscm.switchBranch",
+          "when": "view == bpscm.branchesView && viewItem == branch",
+          "group": "1_navigation@1"
+        },
+        {
+          "command": "bpscm.copyBranchSpec",
+          "when": "view == bpscm.branchesView && (viewItem == branch || viewItem == branch:current)",
+          "group": "2_clipboard@1"
+        },
+        {
+          "command": "bpscm.deleteBranch",
+          "when": "view == bpscm.branchesView && viewItem == branch",
+          "group": "3_modification@1"
+        },
+        {
           "command": "bpscm.openCodeReview",
           "when": "view == bpscm.codeReviewsView && viewItem == codeReview",
           "group": "navigation"
@@ -330,6 +356,16 @@
         }
       ],
       "view/title": [
+        {
+          "command": "bpscm.createBranch",
+          "when": "view == bpscm.branchesView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bpscm.refreshBranches",
+          "when": "view == bpscm.branchesView",
+          "group": "navigation@2"
+        },
         {
           "command": "bpscm.createCodeReview",
           "when": "view == bpscm.codeReviewsView",
@@ -377,6 +413,11 @@
     ],
     "views": {
       "scm": [
+        {
+          "id": "bpscm.branchesView",
+          "name": "Branches",
+          "when": "bpscm.isActive"
+        },
         {
           "id": "bpscm.historyGraphView",
           "type": "webview",

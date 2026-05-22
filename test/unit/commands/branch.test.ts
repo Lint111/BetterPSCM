@@ -95,6 +95,35 @@ describe('branch commands', () => {
 			await registeredHandlers[COMMANDS.switchBranch]();
 			expect(mockSafeSwitchBranch).not.toHaveBeenCalled();
 		});
+
+		// P2 (0.5.3): the branches tree passes the target name as the first
+		// argument. switchBranch must short-circuit the QuickPick in that case
+		// (otherwise the user gets asked twice — clicked a branch, then has
+		// to pick from the list again).
+		it('switches directly when called with a branch name (no QuickPick)', async () => {
+			mockSafeSwitchBranch.mockResolvedValue('switched');
+
+			await registeredHandlers[COMMANDS.switchBranch]('/main/feature');
+
+			expect(window.showQuickPick).not.toHaveBeenCalled();
+			expect(mockListBranches).not.toHaveBeenCalled();
+			expect(mockSafeSwitchBranch).toHaveBeenCalledWith('/main/feature', mockProvider);
+			expect(mockProvider.refresh).toHaveBeenCalled();
+		});
+
+		it('falls back to QuickPick when argument is empty or non-string', async () => {
+			// Boolean / object args (e.g., accidental event-handler invocation)
+			// should still trigger the QuickPick flow rather than crash.
+			mockListBranches.mockResolvedValue([
+				{ id: 2, name: '/main/feature', owner: 'dev', date: '', isMain: false },
+			]);
+			mockGetCurrentBranch.mockResolvedValue('/main');
+			window.showQuickPick.mockResolvedValue({ label: '/main/feature' });
+			mockSafeSwitchBranch.mockResolvedValue('switched');
+
+			await registeredHandlers[COMMANDS.switchBranch]('');
+			expect(window.showQuickPick).toHaveBeenCalled();
+		});
 	});
 
 	describe('createBranch', () => {
@@ -159,6 +188,59 @@ describe('branch commands', () => {
 			await registeredHandlers[COMMANDS.deleteBranch]();
 
 			expect(mockDeleteBranch).not.toHaveBeenCalled();
+		});
+
+		// W2 (0.5.3): branches tree's context menu passes the BranchTreeItem
+		// directly. deleteBranch must extract the branch from it and skip the
+		// QuickPick.
+		it('deletes from a tree-item argument without showing the QuickPick', async () => {
+			mockListBranches.mockResolvedValue([
+				{ id: 1, name: '/main', owner: 'user', date: '', isMain: true },
+				{ id: 9, name: '/main/old', owner: 'dev', date: '', isMain: false },
+			]);
+			mockGetCurrentBranch.mockResolvedValue('/main');
+			window.showWarningMessage.mockResolvedValue('Delete');
+
+			const treeArg = { branch: { name: '/main/old', isCurrent: false } };
+			await registeredHandlers[COMMANDS.deleteBranch](treeArg);
+
+			expect(window.showQuickPick).not.toHaveBeenCalled();
+			expect(mockDeleteBranch).toHaveBeenCalledWith(9);
+		});
+
+		it('refuses to delete the current branch', async () => {
+			mockListBranches.mockResolvedValue([
+				{ id: 1, name: '/main', owner: 'user', date: '', isMain: true },
+			]);
+			mockGetCurrentBranch.mockResolvedValue('/main');
+
+			const treeArg = { branch: { name: '/main', isCurrent: true } };
+			await registeredHandlers[COMMANDS.deleteBranch](treeArg);
+
+			expect(window.showWarningMessage).toHaveBeenCalledWith(
+				expect.stringContaining('Cannot delete the current branch'),
+			);
+			expect(mockDeleteBranch).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('copyBranchSpec', () => {
+		// Tree-row Copy Branch Spec → clipboard write. Tests rely on the
+		// vscode mock exposing env.clipboard.writeText.
+		it('writes "br:<name>" to clipboard from a tree-item argument', async () => {
+			const env = (await import('../../mocks/vscode')).env;
+			env.clipboard.writeText.mockClear?.();
+			env.clipboard.writeText.mockResolvedValue?.(undefined);
+
+			const treeArg = { branch: { name: '/main/feature', isCurrent: false } };
+			await registeredHandlers[COMMANDS.copyBranchSpec](treeArg);
+
+			expect(env.clipboard.writeText).toHaveBeenCalledWith('br:/main/feature');
+		});
+
+		it('warns when called with no resolvable branch', async () => {
+			await registeredHandlers[COMMANDS.copyBranchSpec](undefined);
+			expect(window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('No branch selected'));
 		});
 	});
 });
