@@ -1805,6 +1805,116 @@ export class CliBackend implements PlasticBackend {
 			note: 'Pending merge record cleared. No committed changeset to revert.',
 		};
 	}
+
+	/**
+	 * D2 / F18 — clear an UNCOMMITTED in-flight merge.
+	 *
+	 * Detection: union of the persisted record AND any cm-reported
+	 * `fromMerge=true` paths. Either signal alone is enough.
+	 *
+	 * Revert mechanism: `cm unco . -a --dependencies --machinereadable`. The
+	 * `--dependencies` flag is what pass-4 / F19 documented as essential —
+	 * bare `cm unco -a` partial-fails on moved-file pairs (UnitFormationPositionAuthoring.cs
+	 * → UnitFormationAuthoring.cs) because Plastic refuses to unco one side
+	 * without the other.
+	 *
+	 * Two-phase invocation (preview/confirm) matches the cleanStale pattern
+	 * so the user can see what would be reverted before committing to it.
+	 */
+	async clearUncommittedMerge(
+		opts: { confirm_bulk?: boolean } = {},
+	): Promise<import('./types').ClearUncommittedMergeResult> {
+		const root = this._workspaceRoot();
+		if (!root) {
+			throw new Error('Cannot clear uncommitted merge: workspace root unknown.');
+		}
+
+		// 1) Detect state: record + cm status fromMerge paths.
+		const record = await readPendingMerge(root);
+		const hadRecord = !!record && (record.changesetId === 0 || record.mergedPaths.length > 0);
+
+		let untrackedMergeFiles: string[] = [];
+		try {
+			const status = await this.getStatus(false);
+			untrackedMergeFiles = status.changes
+				.filter((c) => c.fromMerge)
+				.map((c) => c.path);
+		} catch {
+			// Best-effort — if status can't be read, fall back to record-only.
+		}
+		const hadUntrackedMergeFiles = untrackedMergeFiles.length > 0;
+
+		// Aggregate the candidate path set so the preview can show what's
+		// about to be touched without needing the user to spelunk cm status.
+		const candidatePaths = new Set<string>();
+		if (record) for (const p of record.mergedPaths) candidatePaths.add(p);
+		for (const p of untrackedMergeFiles) candidatePaths.add(p);
+		const samplePaths = Array.from(candidatePaths).slice(0, 10);
+		const candidateCount = candidatePaths.size;
+
+		// 2) Idempotent no-op when there's nothing to clear.
+		if (!hadRecord && !hadUntrackedMergeFiles) {
+			return {
+				cleared: false,
+				previewOnly: false,
+				revertedCount: 0,
+				samplePaths: [],
+				hadRecord: false,
+				hadUntrackedMergeFiles: false,
+				note: 'No pending merge state to clear. Workspace is already clean.',
+			};
+		}
+
+		// 3) Preview mode — return counts + sample, do NOT touch the workspace.
+		if (!opts.confirm_bulk) {
+			return {
+				cleared: false,
+				previewOnly: true,
+				revertedCount: candidateCount,
+				samplePaths,
+				hadRecord,
+				hadUntrackedMergeFiles,
+				note: `Would clear ${candidateCount} merge-touched file(s) via 'cm unco . -a --dependencies'. ` +
+					`Re-invoke with confirm_bulk=true to execute.`,
+			};
+		}
+
+		// 4) Execute. The wholesale `cm unco . -a --dependencies` reverts
+		// every CO/CP/DE/MV/AD in the workspace — including any that
+		// AREN'T merge-touched. The caller authorized this via confirm_bulk;
+		// the destructive scope is documented in the schema.
+		log(`[clearUncommittedMerge] running cm unco . -a --dependencies (candidate count=${candidateCount})`);
+		const result = await this._execCm(['unco', '.', '-a', '--dependencies', '--machinereadable']);
+
+		let revertedCount = candidateCount;
+		if (result.exitCode === 0) {
+			// Best-effort: count newline-separated entries in stdout; cm's
+			// undocheckout output isn't strictly specified across versions.
+			const lines = result.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
+			if (lines.length > 0) revertedCount = lines.length;
+		} else {
+			log(`[clearUncommittedMerge] cm unco exit ${result.exitCode}: ${result.stderr || result.stdout}`);
+			throw new Error(
+				`cm unco . -a --dependencies failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`,
+			);
+		}
+
+		// 5) Clear the tracking record if it existed.
+		if (hadRecord) {
+			await clearPendingMerge(root);
+		}
+
+		return {
+			cleared: true,
+			previewOnly: false,
+			revertedCount,
+			samplePaths,
+			hadRecord,
+			hadUntrackedMergeFiles,
+			note: `Cleared uncommitted merge state: ${revertedCount} file(s) reverted via cm unco --dependencies` +
+				(hadRecord ? `; pending-merge record (.plastic/bpscm/last-merge.json) deleted.` : '.'),
+		};
+	}
 }
 
 /**

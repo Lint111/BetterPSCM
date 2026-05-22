@@ -14,6 +14,8 @@ const HYBRID_CLI_METHODS = new Set<string>([
 	// C3 — conflict surface lives on the CLI side (local workspace state)
 	'getPendingMerge', 'getPendingMergeStatus', 'clearPendingMerge',
 	'getMergeContributors', 'abortMerge',
+	// D2 (0.7.0) — F18: uncommitted-merge clear is CLI-only (workspace state).
+	'clearUncommittedMerge',
 	// C5 — workcopy diff needs local disk + cm cat
 	'getWorkcopyDiff',
 	// C6 F12 — range query implemented only on CLI

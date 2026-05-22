@@ -505,6 +505,40 @@ export interface AbortMergeResult {
 	note: string;                    // human-readable summary
 }
 
+/**
+ * Result of `bpscm_clear_uncommitted_merge` — D2 / F18 (0.7.0).
+ *
+ * Targets the gap that `bpscm_abort_merge` left: when the workspace has a
+ * pending merge with no committed changeset yet (e.g. v0.4 orphan state, or
+ * a workspace-merge mode that didn't commit), `abortMerge` errors with
+ * "No pending merge to abort" because it looks for a tracking record.
+ * `bpscm_undo_checkout` refuses AD (merge-added) files per safety guard.
+ * Without this tool, the only recovery is `cm.exe unco . -a --dependencies`
+ * from a shell — which the C1 headless guard catches but is otherwise
+ * un-discoverable.
+ *
+ *   - `cleared` — true when the wrapper detected merge state and ran the
+ *     wholesale `cm unco . -a --dependencies` to revert it.
+ *   - `previewOnly` — true when the call was a dry-run (no `confirm_bulk`).
+ *     Returned counts + sample paths but did NOT touch the workspace.
+ *   - `revertedCount` — number of files cm reported as reverted.
+ *   - `samplePaths` — first ~10 paths that would be / were reverted, for the UI.
+ *   - `hadRecord` — true if `.plastic/bpscm/last-merge.json` existed and was
+ *     cleared as part of this call.
+ *   - `hadUntrackedMergeFiles` — true if `cm status` reported `fromMerge=true`
+ *     paths (the v0.4-orphan / external-merge case).
+ *   - `note` — human-readable summary suitable for a toast.
+ */
+export interface ClearUncommittedMergeResult {
+	cleared: boolean;
+	previewOnly: boolean;
+	revertedCount: number;
+	samplePaths: string[];
+	hadRecord: boolean;
+	hadUntrackedMergeFiles: boolean;
+	note: string;
+}
+
 // ── Phase 5: Locks ──────────────────────────────────────────────────
 
 export type LockStatus = 'Retained' | 'Locked';

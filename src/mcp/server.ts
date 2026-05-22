@@ -768,6 +768,55 @@ Returns:
 	},
 );
 
+// bpscm_clear_uncommitted_merge — Wipe an uncommitted in-flight merge (F18 / D2).
+server.registerTool(
+	'bpscm_clear_uncommitted_merge',
+	{
+		title: 'Clear Uncommitted Merge',
+		description: `Revert an UNCOMMITTED in-flight merge by running 'cm unco . -a --dependencies'.
+Covers the F18 gap that bpscm_abort_merge does not — abortMerge targets
+committed merges (via subtractive-merge changeset) and throws "No pending
+merge to abort" when there's no record. This tool handles the workspace-state
+case: pre-0.5.0 orphan merges, externally-driven merges, or any state where
+'cm status' reports fromMerge=true paths without a tracking record.
+
+Detection: union of '.plastic/bpscm/last-merge.json' AND cm-reported
+fromMerge paths. Either signal alone is enough; both clean → no-op.
+
+Revert is wholesale: 'cm unco . -a --dependencies' reverts EVERY pending
+change in the workspace, not just merge-touched ones. The --dependencies
+flag is essential — bare 'cm unco -a' partial-fails on moved-file pairs
+(F19 from pass 4).
+
+Schema:
+  - confirm_bulk: false (default) — preview only. Returns the candidate
+    count + first ~10 paths, does NOT touch the workspace.
+  - confirm_bulk: true — runs cm unco and clears the tracking record.
+
+Response:
+  { cleared, previewOnly, revertedCount, samplePaths, hadRecord, hadUntrackedMergeFiles, note }
+
+Idempotent: when there's nothing to clear, returns cleared=false with a
+clean note. Safe to call defensively.`,
+		inputSchema: z.object({
+			confirm_bulk: z.boolean().optional().describe('Set to true to actually run cm unco. Default false (preview only).'),
+		}),
+	},
+	async ({ confirm_bulk }) => {
+		return withMcpLock(async () => {
+			try {
+				const result = await backend().clearUncommittedMerge({ confirm_bulk });
+				if (result.cleared) {
+					notifyStateChanged('bpscm_clear_uncommitted_merge');
+				}
+				return jsonResult(result);
+			} catch (err) {
+				return errorResult(err instanceof Error ? err.message : String(err));
+			}
+		});
+	},
+);
+
 // bpscm_clear_pending_merge — Explicit reset of the persisted merge record.
 server.registerTool(
 	'bpscm_clear_pending_merge',

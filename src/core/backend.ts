@@ -236,6 +236,27 @@ export interface PlasticBackend {
 	 */
 	abortMerge(): Promise<AbortMergeResult>;
 
+	/**
+	 * D2 / F18 — clear an UNCOMMITTED in-flight merge (workspace state only,
+	 * no merge changeset on the branch yet). Counterpart to `abortMerge`
+	 * which targets committed merges.
+	 *
+	 * Detects merge state via `cm status` (`fromMerge=true` markers) AND/OR
+	 * the `.plastic/bpscm/last-merge.json` record. Runs
+	 * `cm unco . -a --dependencies` (the `--dependencies` flag covers the
+	 * moved-file pairs that pass-4 documented as F19 — bare `cm unco -a`
+	 * partial-fails on those).
+	 *
+	 *   - `confirm_bulk: false` (default): preview only. Returns
+	 *     `{ previewOnly: true, revertedCount: <est>, samplePaths: [...] }`
+	 *     and does not touch the workspace.
+	 *   - `confirm_bulk: true`: runs the unco and clears the tracking record.
+	 *
+	 * Idempotent: returns `cleared: false, note: "no pending merge…"` when
+	 * there's nothing to revert.
+	 */
+	clearUncommittedMerge(opts?: { confirm_bulk?: boolean }): Promise<import('./types').ClearUncommittedMergeResult>;
+
 	// ── Locks ────────────────────────────────────────────────────────
 
 	/** List all lock rules in the organization. */

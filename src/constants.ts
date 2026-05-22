@@ -52,6 +52,8 @@ export const COMMANDS = {
 	refreshPendingMerge: 'bpscm.refreshPendingMerge',
 	abortPendingMerge: 'bpscm.abortPendingMerge',
 	clearPendingMerge: 'bpscm.clearPendingMerge',
+	// D2 (0.7.0) — F18
+	clearUncommittedMerge: 'bpscm.clearUncommittedMerge',
 	showMergeContributors: 'bpscm.showMergeContributors',
 	diffAgainstMergeSrc: 'bpscm.diffAgainstMergeSrc',
 	diffAgainstMergeDst: 'bpscm.diffAgainstMergeDst',

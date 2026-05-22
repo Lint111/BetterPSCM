@@ -254,6 +254,12 @@
         "category": "BetterPSCM"
       },
       {
+        "command": "bpscm.clearUncommittedMerge",
+        "title": "Clear Uncommitted Merge (cm unco)",
+        "icon": "$(trash)",
+        "category": "BetterPSCM"
+      },
+      {
         "command": "bpscm.showMergeContributors",
         "title": "Show Merge Contributors",
         "icon": "$(info)",
@@ -460,9 +466,14 @@
           "group": "navigation@2"
         },
         {
-          "command": "bpscm.refreshPendingMerge",
+          "command": "bpscm.clearUncommittedMerge",
           "when": "view == bpscm.pendingMergeView",
           "group": "navigation@3"
+        },
+        {
+          "command": "bpscm.refreshPendingMerge",
+          "when": "view == bpscm.pendingMergeView",
+          "group": "navigation@4"
         },
         {
           "command": "bpscm.createCodeReview",

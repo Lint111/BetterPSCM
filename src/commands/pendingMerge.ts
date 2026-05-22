@@ -68,6 +68,66 @@ export function registerPendingMergeCommands(
 	);
 
 	context.subscriptions.push(
+		vscode.commands.registerCommand(COMMANDS.clearUncommittedMerge, async () => {
+			// D2 / F18 — counterpart to abortPendingMerge for the
+			// UNCOMMITTED case. Two-phase: preview first (no destructive
+			// action), then modal-confirm before running cm unco.
+			let preview;
+			try {
+				preview = await getBackend().clearUncommittedMerge({ confirm_bulk: false });
+			} catch (err) {
+				showErrorWithOutputAction(
+					`Clear uncommitted merge preview failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
+				return;
+			}
+
+			if (!preview.previewOnly && !preview.cleared) {
+				// Backend reported nothing to clear.
+				vscode.window.showInformationMessage(preview.note);
+				return;
+			}
+
+			const sampleList = preview.samplePaths.length > 0
+				? '\n\n  • ' + preview.samplePaths.join('\n  • ') +
+					(preview.revertedCount > preview.samplePaths.length
+						? `\n  … and ${preview.revertedCount - preview.samplePaths.length} more`
+						: '')
+				: '';
+			const proceed = await vscode.window.showWarningMessage(
+				`Clear uncommitted merge by running cm unco . -a --dependencies?\n\n` +
+				`This will revert ${preview.revertedCount} file(s) in the workspace and ` +
+				`drop ${preview.hadRecord ? '' : 'no '}tracking record.${sampleList}\n\n` +
+				`This cannot be undone — only run when you're sure you want to throw away ` +
+				`the in-flight merge state. Use Abort Merge instead if a merge changeset already committed.`,
+				{ modal: true },
+				'Clear Uncommitted Merge',
+			);
+			if (proceed !== 'Clear Uncommitted Merge') return;
+
+			try {
+				const result = await vscode.window.withProgress(
+					{
+						location: vscode.ProgressLocation.Notification,
+						title: 'Clearing uncommitted merge…',
+						cancellable: false,
+					},
+					() => getBackend().clearUncommittedMerge({ confirm_bulk: true }),
+				);
+				await provider.refresh();
+				tree.refresh();
+				vscode.window.showInformationMessage(result.note);
+			} catch (err) {
+				showErrorWithOutputAction(
+					`Clear uncommitted merge failed: ${err instanceof Error ? err.message : String(err)}`,
+					err,
+				);
+			}
+		}),
+	);
+
+	context.subscriptions.push(
 		vscode.commands.registerCommand(COMMANDS.clearPendingMerge, async () => {
 			// Non-destructive: only removes the .plastic/bpscm/last-merge.json
 			// tracking file. Useful when the record is stale (e.g. checkin

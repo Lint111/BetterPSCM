@@ -728,6 +728,9 @@ export class RestBackend implements PlasticBackend {
 	async abortMerge(): Promise<AbortMergeResult> {
 		throw new NotSupportedError('abortMerge', this.name);
 	}
+	async clearUncommittedMerge(): Promise<import('./types').ClearUncommittedMergeResult> {
+		throw new NotSupportedError('clearUncommittedMerge', this.name);
+	}
 
 	// Phase 6 — Undo checkout (REST API doesn't support this, delegate to CLI)
 	async undoCheckout(_paths: string[]): Promise<string[]> {
