@@ -336,20 +336,25 @@ describe('CliBackend.executeMerge', () => {
 		].join('\n');
 
 		it('reports workspaceState=advanced when cm update lands the new base', async () => {
+			// Stateful mock: cm wi reports cs:40 (pre-merge base) until cm
+			// update fires; then flips to cs:42 (the new merge base). This
+			// mirrors the real cm flow — getCurrentChangesetId before update
+			// must not match the merge target, otherwise the wrapper takes
+			// the "already advanced" early-return and never calls update.
+			let updateRan = false;
 			mockExecCm.mockImplementation(async (argv: string[]) => {
 				if (argv[0] === 'merge') {
 					return { stdout: MERGE_STDOUT, stderr: '', exitCode: 0 };
 				}
 				if (argv[0] === 'wi') {
-					// CS line drives getCurrentBranch's csId path AND
-					// getCurrentChangesetId's base lookup. After cm update lands,
-					// both calls should report cs:42 (the new merge base).
-					return { stdout: 'CS 42 br:/main/feat\n', stderr: '', exitCode: 0 };
+					const cs = updateRan ? 42 : 40;
+					return { stdout: `CS ${cs} br:/main/feat\n`, stderr: '', exitCode: 0 };
 				}
 				if (argv[0] === 'find' && argv[1] === 'changeset') {
 					return { stdout: '/main/feat\n', stderr: '', exitCode: 0 };
 				}
 				if (argv[0] === 'update') {
+					updateRan = true;
 					return { stdout: '', stderr: '', exitCode: 0 };
 				}
 				return { stdout: '', stderr: '', exitCode: 0 };
