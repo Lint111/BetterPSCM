@@ -1590,7 +1590,91 @@ export class CliBackend implements PlasticBackend {
 			mergeResult.protectedPathsViolations = protectedPathsViolations;
 		}
 
+		// D1 / F23 (0.7.0): when the merge commits a new changeset on the
+		// branch the workspace is currently on, Plastic does NOT advance the
+		// workspace's configured changeset on its own. Files on disk match
+		// the new merge state, but `cm wi` still reports the old base — and
+		// the next checkin errors with MERGE_NEEDED. Follow up with
+		// `cm update` and report the outcome via `workspaceState`. Only run
+		// the advance when a new changeset was actually created — strategy
+		// previews + protectedPaths-abort + workspace-merge (no commit)
+		// paths leave changesetId at 0 and `workspaceState` undefined.
+		if (mergeResult.changesetId > 0) {
+			await this.advanceWorkspaceAfterMerge(mergeResult, targetBranch);
+		}
+
 		return mergeResult;
+	}
+
+	/**
+	 * Run the post-merge `cm update` and tag `MergeResult.workspaceState`
+	 * with the outcome. Only mutates `mergeResult`; never throws — a failed
+	 * advance is reported, not surfaced as an error, because the merge
+	 * itself succeeded and the caller needs the changesetId regardless.
+	 *
+	 * F23 details: tried `cm update . --machinereadable` first (matches the
+	 * existing `updateWorkspace` form). If the workspace base still hasn't
+	 * advanced after that, try the explicit `-c=<changesetId>` form. If
+	 * both fail, surface `'hybrid-needs-update'` so the caller knows the
+	 * GUI's "Update Workspace" / "Switch workspace to HEAD" is the
+	 * required next step.
+	 */
+	private async advanceWorkspaceAfterMerge(
+		mergeResult: MergeResult,
+		targetBranch: string,
+	): Promise<void> {
+		try {
+			const currentBranch = await this.getCurrentBranch();
+			if (!currentBranch || currentBranch !== targetBranch) {
+				// Workspace is on a different branch; the new changeset isn't
+				// the workspace's HEAD and we shouldn't touch its base.
+				mergeResult.workspaceState = 'not-applicable';
+				return;
+			}
+
+			const targetCs = mergeResult.changesetId;
+			const baseBefore = await this.getCurrentChangesetId();
+			if (baseBefore === targetCs) {
+				// Already at the new merge cs — this branch was the source-bias
+				// destination and cm somehow advanced on its own. Nothing to do.
+				mergeResult.workspaceState = 'advanced';
+				return;
+			}
+
+			log(`[advanceWorkspaceAfterMerge] base=cs:${baseBefore ?? '?'} → target cs:${targetCs}; running cm update`);
+			const firstTry = await this._execCm(['update', '.', '--machinereadable']).catch(() => undefined);
+			if (firstTry) {
+				log(`[advanceWorkspaceAfterMerge] cm update . exit=${firstTry.exitCode}`);
+			}
+
+			let baseAfter = await this.getCurrentChangesetId();
+			if (baseAfter === targetCs) {
+				mergeResult.workspaceState = 'advanced';
+				return;
+			}
+
+			// First attempt didn't advance — try the explicit changeset form.
+			log(`[advanceWorkspaceAfterMerge] base still cs:${baseAfter ?? '?'} after cm update .; retrying with -c=${targetCs}`);
+			const secondTry = await this._execCm(['update', '.', `-c=${targetCs}`, '--machinereadable']).catch(() => undefined);
+			if (secondTry) {
+				log(`[advanceWorkspaceAfterMerge] cm update . -c=${targetCs} exit=${secondTry.exitCode}`);
+			}
+			baseAfter = await this.getCurrentChangesetId();
+			if (baseAfter === targetCs) {
+				mergeResult.workspaceState = 'advanced';
+				return;
+			}
+
+			mergeResult.workspaceState = 'hybrid-needs-update';
+			mergeResult.workspaceStateWarning =
+				`Merge committed as cs:${targetCs} but workspace base stayed at cs:${baseAfter ?? 'unknown'}. ` +
+				`The next checkin will throw MERGE_NEEDED. Run Plastic's "Update Workspace" / "Switch workspace to HEAD" in the GUI, ` +
+				`or invoke \`cm update . --changeset=${targetCs}\` from a shell, to recover.`;
+			log(`[advanceWorkspaceAfterMerge] WARN ${mergeResult.workspaceStateWarning}`);
+		} catch (err) {
+			log(`[advanceWorkspaceAfterMerge] failed to determine post-merge state: ${err instanceof Error ? err.message : String(err)}`);
+			mergeResult.workspaceState = 'unknown';
+		}
 	}
 
 	// ── C3: Conflict surface (F6 + F9) ─────────────────────────────────

@@ -620,6 +620,19 @@ where resolution ∈ 'source' | 'destination' | 'threeWay' | 'manual' | 'unresol
 mergedPaths lists EVERY file the merge engine touched — including auto-resolved files
 that 'cm status' does not surface post-merge. Use this list for pre-commit review.
 
+workspaceState (D1 / F23 — 0.7.0): when the merge commits a new changeset on the
+branch the workspace is currently on, the wrapper follows up with cm update to
+advance the workspace's configured changeset. Possible values:
+  'advanced'            — workspace base advanced to the new changesetId. Next checkin
+                          will succeed normally.
+  'hybrid-needs-update' — merge committed but cm update couldn't advance the base.
+                          The next checkin will throw MERGE_NEEDED. workspaceStateWarning
+                          carries the recovery hint (Plastic GUI "Update Workspace" or
+                          'cm update . --changeset=<csId>' from a shell). F23 root cause.
+  'not-applicable'      — workspace is on a different branch; the wrapper does not
+                          touch its base.
+  'unknown'             — couldn't determine the post-update state (rare).
+
 mergeStrategy (default 'threeWayAuto'):
   'threeWayAuto'      — preview-first. If preview shows any conflict, returns the
                         conflict list WITHOUT executing (changesetId=0). Only executes

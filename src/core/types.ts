@@ -334,6 +334,32 @@ export interface MergeResult {
 	aborted?: boolean;
 	/** Human-readable explanation when `aborted: true`. */
 	abortReason?: string;
+	/**
+	 * Post-merge workspace base state — F23 (D1, 0.7.0). After a successful
+	 * merge into the current branch, Plastic's `cm merge` creates the
+	 * merge changeset on the server but leaves the workspace's configured
+	 * changeset pointing at the pre-merge base. The next checkin then
+	 * errors with MERGE_NEEDED. `executeMerge` now follows up with
+	 * `cm update` and reports the outcome:
+	 *
+	 *   - `'advanced'`            — workspace base advanced to `changesetId`.
+	 *   - `'hybrid-needs-update'` — merge committed but base didn't advance.
+	 *                                Caller should either run the Plastic
+	 *                                GUI's "Update Workspace" OR re-invoke
+	 *                                `cm update . --changeset=<changesetId>`
+	 *                                manually. F23 root cause.
+	 *   - `'not-applicable'`      — workspace is on a different branch; the
+	 *                                wrapper doesn't touch its base.
+	 *   - `'unknown'`             — couldn't determine the post-update state
+	 *                                (cm wi failed; rare).
+	 */
+	workspaceState?: 'advanced' | 'hybrid-needs-update' | 'not-applicable' | 'unknown';
+	/**
+	 * Human-readable warning surfaced when `workspaceState === 'hybrid-needs-update'`.
+	 * Tells the caller the next checkin will throw MERGE_NEEDED until the
+	 * workspace base is advanced manually.
+	 */
+	workspaceStateWarning?: string;
 }
 
 /**

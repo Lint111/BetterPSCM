@@ -321,4 +321,115 @@ describe('CliBackend.executeMerge', () => {
 		// Only the preview call should have happened — no execute.
 		expect(mockExecCm).toHaveBeenCalledTimes(1);
 	});
+
+	// D1 / F23 (0.7.0): post-merge workspace-base advance.
+	//
+	// When a merge commits a new changeset on the branch the workspace is
+	// currently on, `executeMerge` follows up with `cm update` so the next
+	// checkin doesn't throw MERGE_NEEDED. These tests pin the three
+	// terminal states (`advanced`, `hybrid-needs-update`, `not-applicable`)
+	// + the underlying cm call sequence.
+	describe('post-merge workspace-base advance (F23)', () => {
+		const MERGE_STDOUT = [
+			'APPLY|ADD|/new.txt',
+			'CHANGESET|cs:42@/main/feat@repo@srv',
+		].join('\n');
+
+		it('reports workspaceState=advanced when cm update lands the new base', async () => {
+			mockExecCm.mockImplementation(async (argv: string[]) => {
+				if (argv[0] === 'merge') {
+					return { stdout: MERGE_STDOUT, stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'wi') {
+					// CS line drives getCurrentBranch's csId path AND
+					// getCurrentChangesetId's base lookup. After cm update lands,
+					// both calls should report cs:42 (the new merge base).
+					return { stdout: 'CS 42 br:/main/feat\n', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'find' && argv[1] === 'changeset') {
+					return { stdout: '/main/feat\n', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'update') {
+					return { stdout: '', stderr: '', exitCode: 0 };
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
+			});
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.changesetId).toBe(42);
+			expect(result.workspaceState).toBe('advanced');
+			expect(result.workspaceStateWarning).toBeUndefined();
+			// Verify the wrapper actually issued a cm update call.
+			const updateCall = mockExecCm.mock.calls.find((c) => c[0][0] === 'update');
+			expect(updateCall, 'expected at least one cm update call').toBeDefined();
+		});
+
+		it('reports workspaceState=hybrid-needs-update + warning when cm update returns clean but base stays put', async () => {
+			// Simulate the pass-4 scenario: merge commits cs:42, but the
+			// workspace base stubbornly reports cs:40 even after both
+			// `cm update .` and `cm update . -c=42`.
+			mockExecCm.mockImplementation(async (argv: string[]) => {
+				if (argv[0] === 'merge') {
+					return { stdout: MERGE_STDOUT, stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'wi') {
+					return { stdout: 'CS 40 br:/main/feat\n', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'find' && argv[1] === 'changeset') {
+					return { stdout: '/main/feat\n', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'update') {
+					return { stdout: '', stderr: '', exitCode: 0 };
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
+			});
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.workspaceState).toBe('hybrid-needs-update');
+			expect(result.workspaceStateWarning).toContain('cs:42');
+			expect(result.workspaceStateWarning).toContain('MERGE_NEEDED');
+			// Should have attempted both the bare update and the -c=42 fallback.
+			const updateCalls = mockExecCm.mock.calls.filter((c) => c[0][0] === 'update');
+			expect(updateCalls.length).toBeGreaterThanOrEqual(2);
+			expect(updateCalls.some((c) => c[0].some((a: string) => a.startsWith('-c=')))).toBe(true);
+		});
+
+		it('reports workspaceState=not-applicable when the workspace is on a different branch', async () => {
+			mockExecCm.mockImplementation(async (argv: string[]) => {
+				if (argv[0] === 'merge') {
+					return { stdout: MERGE_STDOUT, stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'wi') {
+					return { stdout: 'CS 99 br:/main/other-branch\n', stderr: '', exitCode: 0 };
+				}
+				if (argv[0] === 'find' && argv[1] === 'changeset') {
+					// Workspace is on /main/other-branch, not the merge target.
+					return { stdout: '/main/other-branch\n', stderr: '', exitCode: 0 };
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
+			});
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.workspaceState).toBe('not-applicable');
+			expect(result.workspaceStateWarning).toBeUndefined();
+			// Must NOT have run cm update — the workspace isn't on the merge target.
+			expect(mockExecCm.mock.calls.find((c) => c[0][0] === 'update')).toBeUndefined();
+		});
+
+		it('skips the advance entirely when no changeset was created (changesetId=0)', async () => {
+			// Workspace-merge mode: DO_* events, no CHANGESET line, so
+			// changesetId stays 0. Advance must not run.
+			mockExecCm.mockImplementation(async (argv: string[]) => {
+				if (argv[0] === 'merge') {
+					return { stdout: 'DO_COPIED|c:\\ws\\new.txt\n', stderr: '', exitCode: 0 };
+				}
+				return { stdout: '', stderr: '', exitCode: 0 };
+			});
+
+			const result = await backend.executeMerge('/main', '/main/feat', undefined, 'keepSource');
+			expect(result.changesetId).toBe(0);
+			expect(result.workspaceState).toBeUndefined();
+			expect(mockExecCm.mock.calls.find((c) => c[0][0] === 'update')).toBeUndefined();
+		});
+	});
 });

@@ -131,6 +131,41 @@ export function registerMergeCommands(
 					);
 				}
 
+				// D1 / F23 (0.7.0): when the post-merge workspace-base advance
+				// failed, the next checkin will throw MERGE_NEEDED. Surface a
+				// dedicated warning with a "Show Recovery" button so the user
+				// can read the canonical recovery (GUI "Update Workspace") or
+				// the cm command equivalent. Other workspaceState values are
+				// either silent (`advanced`, `not-applicable`) or
+				// non-actionable (`unknown`).
+				if (result.workspaceState === 'hybrid-needs-update' && result.workspaceStateWarning) {
+					const recoveryAction = 'Show Recovery';
+					const choice = await vscode.window.showWarningMessage(
+						result.workspaceStateWarning,
+						recoveryAction,
+					);
+					if (choice === recoveryAction) {
+						const doc = await vscode.workspace.openTextDocument({
+							content:
+								'Workspace base did not advance after merge\n' +
+								'==========================================\n\n' +
+								`${result.workspaceStateWarning}\n\n` +
+								'Recovery options:\n\n' +
+								'1. Plastic GUI → right-click workspace → "Update Workspace" / "Switch workspace to HEAD".\n' +
+								`2. Shell:  cm update . --changeset=${result.changesetId}\n` +
+								'   (run from the workspace root)\n\n' +
+								'Why this happens:\n' +
+								'cm merge creates the merge changeset on the branch, but does NOT advance\n' +
+								"the workspace's configured changeset on its own. The wrapper tried `cm\n" +
+								'update . --machinereadable` and then `cm update . -c=<cs>` automatically;\n' +
+								'both returned cleanly without advancing the base. The Plastic GUI uses\n' +
+								"a different mechanism (selector rewrite) that's the canonical recovery.\n",
+							language: 'plaintext',
+						});
+						await vscode.window.showTextDocument(doc, { preview: true });
+					}
+				}
+
 				await provider.refresh();
 			} catch (err) {
 				showErrorWithOutputAction(
