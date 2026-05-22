@@ -252,6 +252,42 @@ describe('CliBackend', () => {
 		});
 	});
 
+	// B3 (0.5.3): backend.getCurrentChangesetId returns HEAD instead of
+	// the silently-wrong cs:0 default that bpscm.createLabel previously fell
+	// back to. Used by the VS Code label command to pre-fill its input.
+	describe('getCurrentChangesetId', () => {
+		it('extracts the CS N prefix from cm wi --machinereadable output', async () => {
+			mockExecCm.mockResolvedValue({
+				stdout: 'CS 42 cs:42@rep:Repo@org',
+				stderr: '', exitCode: 0,
+			});
+			expect(await backend.getCurrentChangesetId()).toBe(42);
+		});
+
+		it('returns undefined when cm wi exits non-zero', async () => {
+			mockExecCm.mockResolvedValue({ stdout: '', stderr: 'broken', exitCode: 1 });
+			expect(await backend.getCurrentChangesetId()).toBeUndefined();
+		});
+
+		it('returns undefined when cm wi output has no CS prefix', async () => {
+			mockExecCm.mockResolvedValue({
+				stdout: 'UNEXPECTED OUTPUT',
+				stderr: '', exitCode: 0,
+			});
+			expect(await backend.getCurrentChangesetId()).toBeUndefined();
+		});
+
+		it('returns undefined when the parsed id is 0 or negative', async () => {
+			// cs:0 is the empty-initial changeset; treating it as a valid HEAD
+			// would re-introduce the B3 bug. The method must reject it.
+			mockExecCm.mockResolvedValue({
+				stdout: 'CS 0 cs:0@rep:Repo@org',
+				stderr: '', exitCode: 0,
+			});
+			expect(await backend.getCurrentChangesetId()).toBeUndefined();
+		});
+	});
+
 	describe('checkin', () => {
 		it('parses changeset ID from output', async () => {
 			mockExecCm.mockResolvedValue({

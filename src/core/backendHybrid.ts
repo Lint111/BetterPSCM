@@ -6,7 +6,7 @@ import type { PlasticBackend } from './backend';
  * Everything else goes to the REST backend (repo-level operations).
  */
 const HYBRID_CLI_METHODS = new Set<string>([
-	'getStatus', 'getCurrentBranch', 'checkin', 'getFileContent',
+	'getStatus', 'getCurrentBranch', 'getCurrentChangesetId', 'checkin', 'getFileContent',
 	'switchBranch', 'updateWorkspace', 'undoCheckout', 'addToSourceControl', 'removeFromSourceControl',
 	'getBaseRevisionContent', 'getBlame', 'getFileHistory',
 	'resolveRevisionPaths', 'checkMergeAllowed', 'executeMerge',

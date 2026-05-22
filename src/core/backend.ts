@@ -30,6 +30,12 @@ export interface PlasticBackend {
 	getStatus(showPrivate: boolean, options?: { includeRecentMerge?: boolean }): Promise<StatusResult>;
 	/** Return the current branch name, or undefined if it cannot be determined. */
 	getCurrentBranch(): Promise<string | undefined>;
+	/**
+	 * Return the workspace's current changeset id (HEAD), or undefined if it
+	 * cannot be determined. B3 — replaces the implicit-0 default in callers
+	 * that previously defaulted to "latest" but were actually using cs:0.
+	 */
+	getCurrentChangesetId(): Promise<number | undefined>;
 	/** Check in the given file paths with a commit comment. */
 	checkin(paths: string[], comment: string): Promise<CheckinResult>;
 	/** Fetch raw file content for a revision specifier (e.g. "revid:123" or "serverpath:/foo#cs:5"). */

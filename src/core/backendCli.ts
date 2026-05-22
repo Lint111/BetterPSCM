@@ -277,6 +277,26 @@ export class CliBackend implements PlasticBackend {
 		return undefined;
 	}
 
+	/**
+	 * Resolve the workspace's current changeset id (HEAD). Returns undefined
+	 * when `cm wi` doesn't expose one — e.g. fresh workspace, transient cm
+	 * failure. B3 (0.5.3) — created so `bpscm.createLabel` can default the
+	 * "leave empty for latest" path to a real cs:N instead of cs:0.
+	 */
+	async getCurrentChangesetId(): Promise<number | undefined> {
+		try {
+			const wiResult = await this._execCm(['wi', '--machinereadable']);
+			if (wiResult.exitCode !== 0) return undefined;
+			const m = wiResult.stdout.match(/^CS\s+(\d+)/);
+			if (!m) return undefined;
+			const id = parseInt(m[1], 10);
+			return Number.isFinite(id) && id > 0 ? id : undefined;
+		} catch (err) {
+			log(`[getCurrentChangesetId] failed: ${err instanceof Error ? err.message : String(err)}`);
+			return undefined;
+		}
+	}
+
 	async checkin(paths: string[], comment: string): Promise<CheckinResult> {
 		const args = ['checkin', `-c=${comment}`, '--machinereadable', ...paths];
 		const result = await this._execCm(args);

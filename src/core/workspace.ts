@@ -46,6 +46,15 @@ export async function getCurrentBranch(): Promise<string | undefined> {
 }
 
 /**
+ * Get the workspace's current changeset id (HEAD). Uncached — callers tend
+ * to use this in flows where staleness matters (label-creation, change-set
+ * diff, etc.) and the cost of `cm wi` is sub-100ms.
+ */
+export async function getCurrentChangesetId(): Promise<number | undefined> {
+	return getBackend().getCurrentChangesetId();
+}
+
+/**
  * Check in specified files to the workspace.
  */
 export async function checkinFiles(

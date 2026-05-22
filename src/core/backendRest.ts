@@ -65,6 +65,13 @@ export class RestBackend implements PlasticBackend {
 		return conn?.target?.spec ?? undefined;
 	}
 
+	async getCurrentChangesetId(): Promise<number | undefined> {
+		// REST API doesn't expose a workspace HEAD pointer cleanly. Callers
+		// that need this (today: bpscm.createLabel) should route through the
+		// CLI backend; the hybrid backend already does this via HYBRID_CLI_METHODS.
+		return undefined;
+	}
+
 	async checkin(paths: string[], comment: string): Promise<CheckinResult> {
 		const client = getClient();
 		const orgName = getOrgName();

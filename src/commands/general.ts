@@ -4,9 +4,32 @@ import type { NormalizedChange } from '../core/types';
 import { COMMANDS } from '../constants';
 import { buildPlasticUri, parsePlasticUri } from '../util/uri';
 import { getWorkspaceGuid } from '../api/client';
-import { logError } from '../util/logger';
+import { log, logError } from '../util/logger';
 import { PLASTIC_URI_SCHEME } from '../constants';
-import { DIFF_CHANGE_TYPES } from '../core/safety';
+import { DIFF_CHANGE_TYPES, BULK_OPERATION_THRESHOLD } from '../core/safety';
+import { executeDestructiveRevert, classifyDestructiveFiles, AuditLogger } from '../core/destructiveOps';
+import { getBackend } from '../core/backend';
+import { getCurrentBranch } from '../core/workspace';
+
+/**
+ * Audit logger for revertChange — routes destructive-op audit events to the
+ * Plastic SCM output channel. Mirrors `cleanStale.ts`'s adapter so the two
+ * destructive code paths share the same audit shape.
+ */
+const extensionAuditLogger: AuditLogger = {
+	log(action, details): void {
+		if (details && Object.keys(details).length > 0) {
+			log(`[audit] ${action} ${JSON.stringify(details)}`);
+		} else {
+			log(`[audit] ${action}`);
+		}
+	},
+};
+
+/** Maximum number of file paths shown inline in the confirmation dialog. */
+const REVERT_PREVIEW_LIMIT = 10;
+const REVERT_CRITICAL_PREVIEW_LIMIT = 5;
+const REVERT_ACTION_LABEL = 'Revert';
 
 export function registerGeneralCommands(
 	context: vscode.ExtensionContext,
@@ -94,29 +117,94 @@ export function registerGeneralCommands(
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand(COMMANDS.revertChange, async (...resourceStates: vscode.SourceControlResourceState[]) => {
-			const uris: vscode.Uri[] = [];
+			// Resolve workspace-relative paths from the selection. VS Code's SCM
+			// API passes resource states either as individual args (single-click)
+			// or as an array (multi-select via Ctrl/Shift+click).
+			const wsFolder = vscode.workspace.workspaceFolders?.[0];
+			if (!wsFolder) {
+				vscode.window.showWarningMessage('BetterPSCM: No workspace folder open.');
+				return;
+			}
+			const paths: string[] = [];
 			for (const arg of resourceStates) {
-				if (Array.isArray(arg)) {
-					for (const item of arg) {
-						if (item?.resourceUri) uris.push(item.resourceUri);
+				const items = Array.isArray(arg) ? arg : [arg];
+				for (const item of items) {
+					if (item?.resourceUri) {
+						paths.push(vscode.workspace.asRelativePath(item.resourceUri, false));
 					}
-				} else if (arg?.resourceUri) {
-					uris.push(arg.resourceUri);
 				}
 			}
+			if (paths.length === 0) return;
 
-			if (uris.length === 0) return;
+			// Classify + show a destructive-action modal that mirrors cleanStale's
+			// pattern — explicit count + scope + Unity-critical warning when present.
+			const classification = classifyDestructiveFiles(paths);
+			const preview = paths.slice(0, REVERT_PREVIEW_LIMIT).map(p => `  • ${p}`).join('\n');
+			const more = paths.length > REVERT_PREVIEW_LIMIT
+				? `\n  … and ${paths.length - REVERT_PREVIEW_LIMIT} more`
+				: '';
+			const bulkWarning = classification.requiresBulkConfirmation
+				? `\n\n⚠ Bulk operation (> ${BULK_OPERATION_THRESHOLD} files).`
+				: '';
+			const criticalWarning = classification.criticalFiles.length > 0
+				? `\n\n⚠ ${classification.criticalFiles.length} Unity-critical file(s) will be reverted: ` +
+					classification.criticalFiles.slice(0, REVERT_CRITICAL_PREVIEW_LIMIT).join(', ') +
+					(classification.criticalFiles.length > REVERT_CRITICAL_PREVIEW_LIMIT ? `, …` : '')
+				: '';
 
-			const fileNames = uris.map(u => vscode.workspace.asRelativePath(u)).join(', ');
 			const answer = await vscode.window.showWarningMessage(
-				`Are you sure you want to revert ${uris.length} file(s)?\n${fileNames}`,
+				`Revert ${paths.length} file(s)? Local changes will be discarded.${bulkWarning}${criticalWarning}\n\n${preview}${more}`,
 				{ modal: true },
-				'Revert',
+				REVERT_ACTION_LABEL,
 			);
+			if (answer !== REVERT_ACTION_LABEL) return;
 
-			if (answer !== 'Revert') return;
+			try {
+				// Preserve change-type metadata for the backup manifest so an
+				// eventual restore knows what kind of edit each file had.
+				const changes = provider.getAllChanges();
+				const pathSet = new Set(paths);
+				const changeTypeByPath = new Map<string, string>();
+				for (const c of changes) {
+					if (pathSet.has(c.path)) changeTypeByPath.set(c.path, c.changeType);
+				}
 
-			vscode.window.showInformationMessage('Revert will be implemented in a future update.');
+				const workspaceName = (await getCurrentBranch().catch(() => undefined)) || 'unknown-workspace';
+
+				const revertResult = await vscode.window.withProgress(
+					{
+						location: vscode.ProgressLocation.SourceControl,
+						title: `Reverting ${paths.length} file(s)...`,
+						cancellable: false,
+					},
+					async () => executeDestructiveRevert({
+						tool: 'revert',
+						files: paths,
+						backend: getBackend(),
+						workspaceRoot: wsFolder.uri.fsPath,
+						workspaceName,
+						changeTypeByPath,
+						audit: extensionAuditLogger,
+					}),
+				);
+
+				await provider.refresh();
+
+				const backupNote = revertResult.backupPath
+					? `\n\nBackup: ${revertResult.backupPath}`
+					: '';
+				const reimportNote = revertResult.unityReimportWarning
+					? `\n\n${revertResult.unityReimportWarning}`
+					: '';
+				vscode.window.showInformationMessage(
+					`BetterPSCM: Reverted ${revertResult.reverted.length} file(s).${backupNote}${reimportNote}`,
+				);
+			} catch (err) {
+				logError('revertChange failed', err);
+				vscode.window.showErrorMessage(
+					`BetterPSCM: Revert failed — ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
 		}),
 	);
 }

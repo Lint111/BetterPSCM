@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { createLabel } from '../core/workspace';
+import { createLabel, getCurrentChangesetId } from '../core/workspace';
 import { COMMANDS } from '../constants';
 import { logError } from '../util/logger';
 
@@ -13,15 +13,34 @@ export function registerLabelCommands(context: vscode.ExtensionContext): void {
 				});
 				if (!name) return;
 
+				// Resolve workspace HEAD up front so we can pre-fill the input.
+				// B3 (0.5.3): the v0.5 implementation silently defaulted to
+				// changeset 0 when the user left this empty — labelling the
+				// initial empty changeset instead of HEAD. We now resolve HEAD
+				// from the workspace and prefill it as the default value.
+				const head = await getCurrentChangesetId();
 				const csInput = await vscode.window.showInputBox({
-					prompt: 'Changeset ID to label (leave empty for latest)',
-					placeHolder: '123',
+					prompt: 'Changeset ID to label',
+					placeHolder: head ? `${head} (workspace HEAD)` : 'e.g. 123',
+					value: head ? String(head) : '',
 				});
+				if (csInput === undefined) return;  // user cancelled
 
-				const changesetId = csInput ? parseInt(csInput, 10) : 0;
-				if (csInput && isNaN(changesetId)) {
-					vscode.window.showWarningMessage('Invalid changeset ID');
-					return;
+				let changesetId: number;
+				if (csInput.trim() === '') {
+					if (head === undefined) {
+						vscode.window.showWarningMessage(
+							'Could not resolve workspace HEAD — enter a changeset ID explicitly.',
+						);
+						return;
+					}
+					changesetId = head;
+				} else {
+					changesetId = parseInt(csInput, 10);
+					if (!Number.isFinite(changesetId) || changesetId <= 0) {
+						vscode.window.showWarningMessage('Invalid changeset ID — must be a positive integer.');
+						return;
+					}
 				}
 
 				const comment = await vscode.window.showInputBox({
@@ -34,7 +53,7 @@ export function registerLabelCommands(context: vscode.ExtensionContext): void {
 					comment: comment || undefined,
 				});
 
-				vscode.window.showInformationMessage(`Label "${label.name}" created`);
+				vscode.window.showInformationMessage(`Label "${label.name}" created on cs:${changesetId}`);
 			} catch (err) {
 				logError('Create label failed', err);
 				vscode.window.showErrorMessage(
