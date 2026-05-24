@@ -2,7 +2,7 @@
   "name": "betterpscm",
   "displayName": "BetterPSCM",
   "description": "Feature-complete Plastic SCM integration for VS Code — staging, diffs, branches, code reviews, and AI agent support via MCP",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "publisher": "llnt",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -635,6 +635,7 @@
     "lint": "eslint src --ext .ts",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "vscode:prepublish": "npm run build",
     "package": "vsce package"
   },
   "dependencies": {

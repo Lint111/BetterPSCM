@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.7.2] - 2026-05-24
+
+Re-ship of the 0.7.1 cm-diff fix that was missing from the 0.7.1 .vsix
+because `vsce package` didn't rebuild the bundle. Plus a pipeline guard
+so this can't happen again.
+
+**Headline:**
+- **`cm diff --machinereadable` fix is now actually shipped** — the
+  fix landed in source as part of the 0.7.1 work but `dist/` was stale
+  when the .vsix was packaged. End result: 0.7.1 on the marketplace had
+  the prewarm code firing `getChangesetDiff` 10× per render against the
+  pre-fix bundle, so every call failed through to the slow
+  `cm find revision` fallback (~15–20s of cm CPU per history-graph
+  render). 0.7.2 contains the same fix as the 0.7.1 source — switched
+  to `cm diff --format={path}|{status}`, parser handles the pipe shape.
+- **`vscode:prepublish` script added to `package.json`** — `vsce
+  package` and `vsce publish` now run `npm run build` automatically, so
+  a stale `dist/` can never silently ship again.
+
+No new features, no other code changes. If you installed 0.7.1, this is
+a strict bug-fix upgrade; the history-graph prewarm finally works as
+designed.
+
 ## [0.7.1] - 2026-05-24
 
 Background cache prewarm — clicking a changed file or a recent changeset
