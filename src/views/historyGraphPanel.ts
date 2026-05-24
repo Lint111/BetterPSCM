@@ -15,6 +15,8 @@ import type { ChangesetInfo, ChangesetDiffItem, StatusChangeType } from '../core
 import { formatRelativeDate } from '../util/date';
 import { normalizePath } from '../util/path';
 import { getEntryDecorationInfo, type EntryDecorationInfo } from '../scm/decorations';
+import { ChangesetPrewarmer } from './changesetPrewarmer';
+import { getConfig } from '../util/config';
 
 /**
  * Graph layout node — a changeset with lane position and connection info.
@@ -69,6 +71,20 @@ export class HistoryGraphViewProvider implements vscode.WebviewViewProvider, vsc
 	private readonly graphCache = new TtlCache<string, { changesets: ChangesetInfo[]; merges: MergeLink[]; currentBranch?: string }>(GRAPH_CACHE_TTL_MS);
 	/** Cache file-scoped search results — cheap dedupe for rapid re-searches. */
 	private readonly searchCache = new TtlCache<string, ChangesetInfo[]>(GRAPH_CACHE_TTL_MS);
+	/**
+	 * Background prewarmer (0.7.1 T3) — fetches per-changeset diffs for the
+	 * top-N visible rows after each graph render so clicking through history
+	 * is instant. Capacity is intentionally smaller than `diffCache` so the
+	 * window we keep "hot" is bounded; older cached entries still survive in
+	 * `diffCache` as users scroll back through history.
+	 */
+	private readonly diffPrewarmer = new ChangesetPrewarmer(
+		(csId, parentId) => this.warmChangesetDiff(csId, parentId),
+		{
+			enabled: getConfig().cachePrewarmEnabled,
+			concurrency: getConfig().cachePrewarmConcurrency,
+		},
+	);
 
 	constructor(private readonly extensionUri: vscode.Uri) {
 		// Load the follow-active-editor setting and react to changes.
@@ -81,6 +97,9 @@ export class HistoryGraphViewProvider implements vscode.WebviewViewProvider, vsc
 					this.followActiveEditor = vscode.workspace
 						.getConfiguration('bpscm')
 						.get<boolean>('graph.followActiveFile', true);
+				}
+				if (e.affectsConfiguration('bpscm.cache.prewarm.enabled')) {
+					this.diffPrewarmer.setEnabled(getConfig().cachePrewarmEnabled);
 				}
 			}),
 		);
@@ -292,6 +311,37 @@ export class HistoryGraphViewProvider implements vscode.WebviewViewProvider, vsc
 				follow: this.followActiveEditor,
 			},
 		);
+
+		// Background prewarm — graphNodes are already sorted newest-first.
+		// Reconcile against the current top-N so anything the user scrolled
+		// or filtered away stops occupying queue slots. Window size is live
+		// from config so users can tune without reloading the extension.
+		const window = getConfig().cachePrewarmHistoryWindow;
+		this.diffPrewarmer.onVisibleChangesetsChanged(
+			graphNodes.slice(0, window).map(n => ({
+				id: n.changeset.id,
+				parent: n.changeset.parent,
+			})),
+		);
+	}
+
+	/**
+	 * Worker for the diff prewarmer. Skips when the diff is already cached
+	 * (the prewarmer's queue dedupes the *task*, not the cache; on a fresh
+	 * session boot or after a scroll-back, the queue is empty but the cache
+	 * may still hold the entry from a prior render).
+	 */
+	private async warmChangesetDiff(changesetId: number, parentId: number): Promise<void> {
+		if (this.diffCache.has(changesetId)) return;
+		const effectiveParent = parentId && parentId > 0 ? parentId : Math.max(changesetId - 1, 0);
+		try {
+			const files = await getChangesetDiff(changesetId, effectiveParent);
+			this.diffCache.set(changesetId, { parentId: effectiveParent, files });
+		} catch (err) {
+			// Prewarm failures are non-fatal — the user-click path will retry
+			// and surface any real error. Log so we don't swallow signals.
+			logError(`Prewarm failed for cs=${changesetId}`, err);
+		}
 	}
 
 	/**
@@ -891,6 +941,7 @@ body { align-items:center; justify-content:center; }
 	dispose(): void {
 		for (const d of this.disposables) d.dispose();
 		this.disposables = [];
+		this.diffPrewarmer.dispose();
 		this.diffCache.clear();
 		this.graphCache.clear();
 	}

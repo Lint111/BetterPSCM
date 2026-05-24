@@ -22,6 +22,14 @@ export interface PlasticConfig {
 	pollInterval: number;
 	showPrivateFiles: boolean;
 	mcpEnabled: boolean;
+	/** When false, the background diff prewarmer is disabled and clicking a changed file pays the full cm round-trip. Kill switch for the 0.7.1 prewarm feature. */
+	cachePrewarmEnabled: boolean;
+	/** Worker count for the prewarm queue. Clamped to [1, 6]. Higher values fetch more diffs in parallel at the cost of cm-lock contention with the status poller. Change takes effect on next extension reload. */
+	cachePrewarmConcurrency: number;
+	/** Workcopy files larger than this (bytes) are skipped during prewarm. Avoids burning cache space on multi-MB `.unity` text diffs. */
+	cachePrewarmMaxFileBytes: number;
+	/** How many of the newest visible history-graph rows get their diffs prewarmed after each render. */
+	cachePrewarmHistoryWindow: number;
 }
 
 /** Cached detected config from .plastic folder. Set once during activation. */
@@ -57,6 +65,10 @@ export function getConfig(): PlasticConfig {
 		pollInterval: 3000,
 		showPrivateFiles: true,
 		mcpEnabled: false,
+		cachePrewarmEnabled: true,
+		cachePrewarmConcurrency: 2,
+		cachePrewarmMaxFileBytes: 1_048_576,
+		cachePrewarmHistoryWindow: 10,
 	};
 
 	// If vscode is not available, return detection-only config
@@ -78,7 +90,16 @@ export function getConfig(): PlasticConfig {
 		pollInterval: cfg.get<number>(SETTINGS.pollInterval, 3000),
 		showPrivateFiles: cfg.get<boolean>(SETTINGS.showPrivateFiles, true),
 		mcpEnabled: cfg.get<boolean>(SETTINGS.mcpEnabled, false),
+		cachePrewarmEnabled: cfg.get<boolean>(SETTINGS.cachePrewarmEnabled, true),
+		cachePrewarmConcurrency: clamp(cfg.get<number>(SETTINGS.cachePrewarmConcurrency, 2), 1, 6),
+		cachePrewarmMaxFileBytes: Math.max(0, cfg.get<number>(SETTINGS.cachePrewarmMaxFileBytes, 1_048_576)),
+		cachePrewarmHistoryWindow: clamp(cfg.get<number>(SETTINGS.cachePrewarmHistoryWindow, 10), 1, 100),
 	};
+}
+
+function clamp(value: number, min: number, max: number): number {
+	if (!Number.isFinite(value)) return min;
+	return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
 export function isConfigured(): boolean {

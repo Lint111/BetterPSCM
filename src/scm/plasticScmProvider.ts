@@ -12,7 +12,9 @@ import {
 import { MementoStagingStore } from './mementoStagingStore';
 import { PlasticService } from '../core/service';
 import { getBackend } from '../core/backend';
-import { PlasticQuickDiffProvider, PlasticContentProvider } from './quickDiffProvider';
+import { PlasticQuickDiffProvider, PlasticContentProvider, buildBaseRevisionUri } from './quickDiffProvider';
+import { DiffPrewarmer } from './diffPrewarmer';
+import { shouldPrewarm } from './prewarmSizeGuard';
 import { createResourceState } from './resourceStateFactory';
 import { fetchWorkspaceStatus, getCurrentBranch } from '../core/workspace';
 import { getWorkspaceGuid } from '../api/client';
@@ -39,6 +41,10 @@ export class PlasticScmProvider implements vscode.Disposable {
 	private readonly poller: AdaptivePoller;
 	private readonly contentProvider: PlasticContentProvider;
 	private readonly quickDiffProvider: PlasticQuickDiffProvider;
+	private readonly diffPrewarmer: DiffPrewarmer;
+	private readonly workspaceGuid: string;
+	/** Live-updated copy of `bpscm.cache.prewarm.maxFileBytes`. Captured by the warm closure so size-cap changes take effect on the next poll without reload. */
+	private prewarmMaxBytes: number;
 
 	private currentChanges: NormalizedChange[] = [];
 	private workspaceRoot: vscode.Uri;
@@ -69,7 +75,8 @@ export class PlasticScmProvider implements vscode.Disposable {
 			command: COMMANDS.checkin,
 			title: 'Check In Staged',
 		};
-		this.quickDiffProvider = new PlasticQuickDiffProvider(getWorkspaceGuid());
+		this.workspaceGuid = getWorkspaceGuid();
+		this.quickDiffProvider = new PlasticQuickDiffProvider(this.workspaceGuid);
 		this.sourceControl.quickDiffProvider = this.quickDiffProvider;
 
 		// Create resource groups
@@ -98,6 +105,42 @@ export class PlasticScmProvider implements vscode.Disposable {
 		const config = getConfig();
 		this.poller = this.disposables.add(
 			new AdaptivePoller(() => this.pollStatus(), config.pollInterval),
+		);
+
+		// Background diff prewarmer (0.7.1) — populates contentProvider's cache
+		// for every diffable change after each poll so the first click on a
+		// file opens its diff editor without paying the cm round-trip. The
+		// warm closure stat()s the workcopy first and skips files over the
+		// configured size cap (default 1 MiB) so multi-MB Unity scene diffs
+		// don't burn cache slots.
+		this.prewarmMaxBytes = config.cachePrewarmMaxFileBytes;
+		this.diffPrewarmer = new DiffPrewarmer(
+			async (change) => {
+				const ok = await shouldPrewarm({
+					workspaceRoot: this.workspaceRoot.fsPath,
+					relPath: change.path,
+					maxBytes: this.prewarmMaxBytes,
+				});
+				if (!ok) return;
+				return this.contentProvider.prewarm(buildBaseRevisionUri(this.workspaceGuid, change));
+			},
+			{
+				enabled: config.cachePrewarmEnabled,
+				concurrency: config.cachePrewarmConcurrency,
+			},
+		);
+		this.disposables.add({ dispose: () => this.diffPrewarmer.dispose() });
+
+		// React to setting toggles without requiring a window reload. Concurrency
+		// changes still require a reload — the queue's worker pool is fixed at
+		// construction. Document that in the package.json setting description.
+		this.disposables.add(
+			vscode.workspace.onDidChangeConfiguration(e => {
+				if (!e.affectsConfiguration('bpscm.cache.prewarm')) return;
+				const next = getConfig();
+				this.diffPrewarmer.setEnabled(next.cachePrewarmEnabled);
+				this.prewarmMaxBytes = next.cachePrewarmMaxFileBytes;
+			}),
 		);
 
 		this.disposables.add(this.onDidChangeStatusEmitter);
@@ -225,6 +268,11 @@ export class PlasticScmProvider implements vscode.Disposable {
 			// Update resource groups
 			this.updateResourceGroups();
 
+			// Background diff prewarm — fire-and-forget; failures are logged
+			// inside the queue and never propagate. Runs after resource-group
+			// updates so the queue and the UI agree on which files exist.
+			this.diffPrewarmer.onStatusChanged(this.currentChanges);
+
 			// Notify poller if changes detected
 			if (this.currentChanges.length !== oldCount) {
 				this.poller.notifyChange();
@@ -236,6 +284,9 @@ export class PlasticScmProvider implements vscode.Disposable {
 			try {
 				const branch = await getCurrentBranch();
 				if (branch !== undefined && branch !== this.currentBranch) {
+					// Branch switch invalidates queued prewarm tasks — their
+					// base revspecs now point at the wrong branch tip.
+					this.diffPrewarmer.clear();
 					this.currentBranch = branch;
 					this.onDidChangeBranchEmitter.fire(branch);
 				}

@@ -598,6 +598,31 @@
           "type": "boolean",
           "default": true,
           "description": "When enabled, opening a file (e.g. from the Search view) automatically filters the history graph to changesets that touched that file."
+        },
+        "bpscm.cache.prewarm.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pre-fetch base-revision content for every changed file after each status poll, so the first click on a file in the Changes view opens its diff instantly. Disable if cm.exe shows lock contention with status polling."
+        },
+        "bpscm.cache.prewarm.concurrency": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Maximum number of background cm.exe calls the prewarmer may run in parallel. Higher values speed up bulk prewarm but contend with the status poller for workspace locks. Takes effect after extension reload."
+        },
+        "bpscm.cache.prewarm.maxFileBytes": {
+          "type": "number",
+          "default": 1048576,
+          "minimum": 0,
+          "description": "Working-copy files larger than this (bytes) skip prewarm. Default 1 MiB protects the cache from multi-MB Unity scene/prefab text diffs."
+        },
+        "bpscm.cache.prewarm.historyWindow": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "How many of the newest visible history-graph rows have their diffs prewarmed after each render."
         }
       }
     }

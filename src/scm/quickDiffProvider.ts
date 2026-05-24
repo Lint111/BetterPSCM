@@ -45,11 +45,21 @@ export class PlasticQuickDiffProvider implements vscode.QuickDiffProvider {
 			return undefined;
 		}
 
-		// For moved files, fetch base content from the OLD path (sourcePath)
-		const basePath = change.sourcePath ?? change.path;
-		const revSpec = change.revisionGuid ?? `serverpath:/${basePath}`;
-		return buildPlasticUri(this.workspaceGuid, revSpec, basePath);
+		return buildBaseRevisionUri(this.workspaceGuid, change);
 	}
+}
+
+/**
+ * Build the plastic: URI for the base-revision side of a diffable change.
+ * Shared by the QuickDiffProvider, the SCM resource-state factory, and the
+ * background prewarmer so they all hit the same cache key in
+ * `PlasticContentProvider`.
+ */
+export function buildBaseRevisionUri(workspaceGuid: string, change: NormalizedChange): vscode.Uri {
+	// For moved files, fetch base content from the OLD path (sourcePath).
+	const basePath = change.sourcePath ?? change.path;
+	const revSpec = change.revisionGuid ?? `serverpath:/${basePath}`;
+	return buildPlasticUri(workspaceGuid, revSpec, basePath);
 }
 
 /**
@@ -63,6 +73,31 @@ export class PlasticContentProvider implements vscode.TextDocumentContentProvide
 	private readonly cache = new LruCache<string, string>(50);
 
 	async provideTextDocumentContent(uri: vscode.Uri): Promise<string | undefined> {
+		return this.fetchAndCache(uri);
+	}
+
+	/**
+	 * Fire-and-forget cache warm for a plastic: URI. Used by the background
+	 * diff prewarmer so the user's first click on a changed file hits the
+	 * LRU instead of paying the round-trip to fetch base-revision bytes.
+	 *
+	 * The returned promise resolves with the fetched text (or undefined on
+	 * a malformed URI) — callers may await it for sequencing but typically
+	 * fire and forget; errors are swallowed inside `fetchAndCache` so this
+	 * never rejects.
+	 */
+	async prewarm(uri: vscode.Uri): Promise<string | undefined> {
+		return this.fetchAndCache(uri);
+	}
+
+	/** True if the URI's revision is already cached. Lets callers skip enqueuing repeat work. */
+	isCached(uri: vscode.Uri): boolean {
+		const parsed = parsePlasticUri(uri);
+		if (!parsed) return false;
+		return this.cache.has(parsed.revisionGuid);
+	}
+
+	private async fetchAndCache(uri: vscode.Uri): Promise<string | undefined> {
 		const parsed = parsePlasticUri(uri);
 		if (!parsed) return undefined;
 

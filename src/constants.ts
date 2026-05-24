@@ -85,4 +85,8 @@ export const SETTINGS = {
 	pollInterval: 'bpscm.pollInterval',
 	showPrivateFiles: 'bpscm.showPrivateFiles',
 	mcpEnabled: 'bpscm.mcp.enabled',
+	cachePrewarmEnabled: 'bpscm.cache.prewarm.enabled',
+	cachePrewarmConcurrency: 'bpscm.cache.prewarm.concurrency',
+	cachePrewarmMaxFileBytes: 'bpscm.cache.prewarm.maxFileBytes',
+	cachePrewarmHistoryWindow: 'bpscm.cache.prewarm.historyWindow',
 } as const;
