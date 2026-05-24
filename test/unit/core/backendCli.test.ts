@@ -702,6 +702,48 @@ describe('CliBackend', () => {
 			expect(result[2]).toEqual({ path: '/src/gone.ts', type: 'deleted' });
 		});
 
+		it('parses pipe-separated {path}|{status} from --format= output', async () => {
+			// What `cm diff cs:A cs:B --format={path}|{status}` actually emits:
+			// quoted paths when they contain spaces/backslashes, unquoted
+			// otherwise. Single-letter status (A/C/D/M).
+			mockExecCm.mockResolvedValue({
+				stdout: [
+					'"__bpscm_integration__\\anchor.txt"|C',
+					'src/added.cs|A',
+					'"src/some folder/file.cs"|M',
+					'src/gone.cs|D',
+				].join('\n'),
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const result = await backend.getChangesetDiff(2, 1);
+			expect(result).toHaveLength(4);
+			expect(result[0]).toEqual({ path: '__bpscm_integration__/anchor.txt', type: 'changed' });
+			expect(result[1]).toEqual({ path: 'src/added.cs', type: 'added' });
+			expect(result[2]).toEqual({ path: 'src/some folder/file.cs', type: 'moved' });
+			expect(result[3]).toEqual({ path: 'src/gone.cs', type: 'deleted' });
+		});
+
+		it('calls cm diff with --format= and not the obsolete --machinereadable', async () => {
+			mockExecCm.mockResolvedValue({
+				stdout: 'src/foo.cs|C\n',
+				stderr: '',
+				exitCode: 0,
+			});
+
+			await backend.getChangesetDiff(2, 1);
+
+			// The argv shape we send must include the format flag and must
+			// NOT include the flag that cm.exe rejects with "Unexpected option".
+			const args = mockExecCm.mock.calls[0][0] as string[];
+			expect(args).toContain('diff');
+			expect(args).toContain('cs:1');
+			expect(args).toContain('cs:2');
+			expect(args.some(a => a.startsWith('--format='))).toBe(true);
+			expect(args).not.toContain('--machinereadable');
+		});
+
 		it('parses single-char prefix with quotes', async () => {
 			mockExecCm.mockResolvedValue({
 				stdout: 'A "src/new file.ts"\nC "src/changed.ts"\nD "src/deleted.ts"\n',

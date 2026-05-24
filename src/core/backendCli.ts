@@ -831,9 +831,22 @@ export class CliBackend implements PlasticBackend {
 	async getChangesetDiff(changesetId: number, parentId: number): Promise<ChangesetDiffItem[]> {
 		log(`[getChangesetDiff] cs=${changesetId}, parent=${parentId}`);
 
-		// Try cm diff cs:<parent> cs:<changeset> --machinereadable
+		// `cm diff cs:A cs:B` with `--format={path}|{status}` returns one line
+		// per affected file in a stable, parser-friendly shape.
+		//
+		// History (the bug T6 surfaced): an earlier revision of this method
+		// passed `--machinereadable` here, copied from the `cm status` path.
+		// cm.exe doesn't accept that flag on the `diff` verb — every call
+		// failed with "Unexpected option --machinereadable" and fell through
+		// to the slow `cm find revision` fallback. With T3 prewarming the
+		// top-10 visible changesets after every history-graph render, that
+		// bug was costing ~15-20s of cm CPU per render. Switching to
+		// `--format=...` is the documented headless form (matches what
+		// `cmGuard.guardDiff` would inject anyway for single-revspec form).
+		const FORMAT_FLAG = '--format={path}|{status}';
+
 		const result = await this._execCm([
-			'diff', `cs:${parentId}`, `cs:${changesetId}`, '--machinereadable',
+			'diff', `cs:${parentId}`, `cs:${changesetId}`, FORMAT_FLAG,
 		]);
 
 		if (result.exitCode === 0 && result.stdout.trim().length > 0) {
@@ -849,9 +862,12 @@ export class CliBackend implements PlasticBackend {
 			log(`[getChangesetDiff] cm diff failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`);
 		}
 
-		// Fallback 1: try cm diff with alternative format flags
-		// NOTE: always use --machinereadable to prevent GUI diff viewer launch
-		const result2 = await this._execCm(['diff', `cs:${parentId}`, `cs:${changesetId}`, '--machinereadable', '--repositorypaths']);
+		// Fallback 1: same call shape with `--repositorypaths` to coerce
+		// repository-style paths on workspaces where the default emits
+		// workspace-relative paths the parser can't keep aligned.
+		const result2 = await this._execCm([
+			'diff', `cs:${parentId}`, `cs:${changesetId}`, FORMAT_FLAG, '--repositorypaths',
+		]);
 		if (result2.exitCode === 0 && result2.stdout.trim().length > 0) {
 			log(`[getChangesetDiff] cm diff (alt flags) raw output (first 500): ${result2.stdout.substring(0, 500)}`);
 			const items = parseDiffOutput(result2.stdout);
@@ -2010,6 +2026,24 @@ function parseDiffOutput(stdout: string): ChangesetDiffItem[] {
 	const lines = stdout.split(/\r?\n/).filter(l => l.length > 0);
 	const items: ChangesetDiffItem[] = [];
 	for (const line of lines) {
+		// Format 0 — Pipe-separated `{path}|{status}` from `cm diff --format=`.
+		// This is what `getChangesetDiff` requests for the two-revspec form.
+		// Path may be quoted when it contains backslashes or spaces; status
+		// is a single letter (A/C/D/M). Greedy `(.*)` deliberately matches
+		// the LAST pipe so a `|` inside a filename doesn't split the line.
+		// Examples:
+		//   "src/some folder/file.cs"|C
+		//   src/foo.cs|A
+		const match0 = line.match(/^(.*)\|([ACDM])$/);
+		if (match0) {
+			let path = match0[1];
+			if (path.length >= 2 && path.startsWith('"') && path.endsWith('"')) {
+				path = path.substring(1, path.length - 1);
+			}
+			items.push({ path: normalizePath(path.trim()), type: classifyDiffType(match0[2]) });
+			continue;
+		}
+
 		// Format 1 — Machine-readable full-word prefix.
 		// Produced by `cm diff --machinereadable` on modern Plastic SCM versions.
 		// Matches lines like: "Added /src/foo.ts", "Deleted /old/bar.cs"
