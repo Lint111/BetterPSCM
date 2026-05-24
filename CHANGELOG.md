@@ -1,5 +1,107 @@
 # Changelog
 
+## [0.7.1] - 2026-05-24
+
+Background cache prewarm — clicking a changed file or a recent changeset
+now opens its diff editor without paying the ~100-300ms `cm` round-trip
+on every click. Plus a `cm diff --machinereadable` regression that
+T3's prewarm volume exposed.
+
+**Headline:**
+- **Diff prewarm (T1+T2)** — `DiffPrewarmer` enqueues a base-revision
+  fetch for every diffable change after each status poll. The
+  `PlasticContentProvider` LRU is warm by the time the user clicks.
+- **History-graph prewarm (T3)** — `ChangesetPrewarmer` fetches the diff
+  for the top-10 visible rows after every graph render. Reconciles on
+  filter/search/scroll so off-screen rows release their queue slot.
+- **`bpscm.cache.prewarm.*` settings (T5)** — four new keys (`enabled`,
+  `concurrency` 1–6, `maxFileBytes`, `historyWindow` 1–100) with live
+  updates for everything except concurrency.
+- **`cm diff --machinereadable` fix** — every `getChangesetDiff` call was
+  failing through to the slow `cm find revision` fallback because cm
+  rejects that flag on the diff verb. Switched to the documented
+  `--format={path}|{status}` form. T3's 10-cs prewarm wave drops from
+  ~15–20s to ~1–2s of cm CPU per render.
+
+### T1 — Concurrency-limited `PrewarmQueue` (`src/util/prewarmQueue.ts`)
+
+Generic dedupe queue with bounded concurrency (default 2 workers),
+LRU drop when over `maxQueueSize` (default 200), `boost(key)` to put a
+queued entry at the head, `waitForIdle()` for graceful shutdown, and
+`cancel(key)` for queued-only cancellation. In-flight tasks are
+deliberately not interruptible — cancelling `cm` mid-spawn risks
+workspace lock leaks.
+
+### T2 — Working-copy diff prewarm
+
+`DiffPrewarmer` filters incoming `NormalizedChange[]` by
+`DIFF_CHANGE_TYPES`, reconciles the queue against the live change set
+(cancels queue entries for paths that left), and enqueues a warm task
+per remaining diffable change. The task chain `stat()`s the workcopy
+(size guard, `shouldPrewarm`) then calls
+`PlasticContentProvider.prewarm(uri)` to populate the existing
+base-revision LRU. Wired into `_doPollStatus`; cleared on branch switch.
+
+### T3 — History-graph prewarm
+
+`ChangesetPrewarmer` keyed on changeset ID, same in-flight dedupe /
+reconcile pattern as T2. Warm callback checks `diffCache.has(csId)`
+first so scroll-back into already-cached territory is free. Window size
+is live from `bpscm.cache.prewarm.historyWindow`.
+
+### T4 — Shelf-ready `WorkcopyDiffCache` (`src/scm/workcopyDiffCache.ts`)
+
+Stat-validated LRU for `WorkcopyDiff` results. `get()` re-`stat()`s and
+auto-invalidates on mtime or size mismatch — the cache is self-correcting
+even if the upstream invalidator misses an event. Not yet consumed by
+production; built for an eventual MCP-side speedup when profiling shows
+the repeat-call pattern.
+
+### T5 — Settings (`bpscm.cache.prewarm.*`)
+
+- `enabled` (bool, default true) — kill switch, live update.
+- `concurrency` (1–6, default 2) — worker pool size; takes effect on
+  reload (the queue's pool is fixed at construction).
+- `maxFileBytes` (≥0, default 1 MiB) — size guard; live update. 0
+  disables the guard entirely.
+- `historyWindow` (1–100, default 10) — top-N visible changesets to
+  prewarm; live update.
+
+All values are clamped in `getConfig()` so out-of-range / `NaN` values
+from the settings store can't crash the queue.
+
+### T6 — Integration coverage
+
+`test/integration/diffPrewarmer.test.ts` drives the full warm path
+against real `cm.exe`: real `cm find revision` + `cm cat` round-trip,
+real `fs.stat` for the size guard, real cache-hit dedupe across two
+status waves. 4 cases.
+
+### `cm diff --machinereadable` fix (`src/core/backendCli.ts`)
+
+`cm.exe` rejects `--machinereadable` on the `diff` verb — every
+`getChangesetDiff` call has been failing with
+`diff: Unexpected option --machinereadable` and falling through to the
+slow `cm find revision` chain. Pre-0.7.1 this only fired on user clicks
+(rare); 0.7.1's T3 prewarmer fires it 10× per history-graph render,
+making the bug catastrophic. Switched the primary diff call and the
+`--repositorypaths` fallback to `--format={path}|{status}`, and added
+Format 0 to `parseDiffOutput` to handle the pipe-separated
+`[quoted-]path|<ACDM>` shape.
+
+Reproduced live against `cm 11.0.16.9961` before fixing. Regression-
+guard test asserts the emitted argv contains `--format=` and does NOT
+contain `--machinereadable`.
+
+### Stats
+
+- 72 new unit + integration tests (`PrewarmQueue`, `WorkcopyDiffCache`,
+  `DiffPrewarmer`, `ChangesetPrewarmer`, `shouldPrewarm`, `getConfig`
+  clamping, plus the diff-format parser).
+- Design and decisions: `docs/plans/2026-05-24-0.7.1-cache-prewarm-design.md`.
+- Verified live on the `testEnviroment` workspace and on a real
+  Plastic Cloud workspace via the VS Code activation log.
+
 ## [0.7.0] - 2026-05-22
 
 Merge-correctness deep dive. D-series follow-up to the
