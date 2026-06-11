@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.7.3] - 2026-06-10
+
+Fixes the `ModelService: Cannot add model because it already exists!`
+errors that fired when opening diffs — most visibly when clicking a
+changed file in the Source Control panel.
+
+**Headline:**
+- **Diff model-collision fixed** — the SCM-panel diff opened
+  `vscode.diff(bpscm://…?revSpec, file://…)`, but the `QuickDiffProvider`
+  returns that *same* bare `bpscm://…?revSpec` URI for the editor gutter.
+  VS Code resolved one content-provider URI through two model owners
+  concurrently and its non-atomic model-create raced — the loser threw.
+  Slow/large files (big `.unity`/`.prefab`) widened the window, so it
+  presented as "errors on certain files."
+- **Fix is centralized in `openDiffEditor`** — every plastic (`bpscm:`)
+  diff side now carries a stable `#bpscm-diff` fragment, giving it a
+  text-model identity distinct from the bare gutter/standalone URI. The
+  content provider ignores the fragment (it parses only
+  authority/query/path), so the revSpec cache key and the 0.7.1 prewarm
+  stay aligned. An in-flight guard collapses concurrent identical opens,
+  and history-graph file clicks are debounced.
+- **Prewarm exonerated** — the 0.7.1 background warmers only fill
+  in-memory byte/metadata caches; none create a VS Code model.
+
+Bug-fix only; no new features. +4 unit tests covering the fragment
+marking, the in-flight dedupe guard, and the degenerate identical-sides
+fallback.
+
 ## [0.7.2] - 2026-05-24
 
 Re-ship of the 0.7.1 cm-diff fix that was missing from the 0.7.1 .vsix

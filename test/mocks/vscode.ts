@@ -7,13 +7,15 @@ export class Uri {
 	readonly authority: string;
 	readonly path: string;
 	readonly query: string;
+	readonly fragment: string;
 	readonly fsPath: string;
 
-	private constructor(scheme: string, authority: string, path: string, query: string = '') {
+	private constructor(scheme: string, authority: string, path: string, query: string = '', fragment: string = '') {
 		this.scheme = scheme;
 		this.authority = authority;
 		this.path = path;
 		this.query = query;
+		this.fragment = fragment;
 		this.fsPath = path;
 	}
 
@@ -27,8 +29,8 @@ export class Uri {
 		return new Uri('file', '', value);
 	}
 
-	static from(components: { scheme: string; authority?: string; path?: string; query?: string }): Uri {
-		return new Uri(components.scheme, components.authority ?? '', components.path ?? '', components.query ?? '');
+	static from(components: { scheme: string; authority?: string; path?: string; query?: string; fragment?: string }): Uri {
+		return new Uri(components.scheme, components.authority ?? '', components.path ?? '', components.query ?? '', components.fragment ?? '');
 	}
 
 	static joinPath(base: Uri, ...segments: string[]): Uri {
@@ -36,9 +38,21 @@ export class Uri {
 		return new Uri(base.scheme, base.authority, joined);
 	}
 
+	/** Mirror of vscode.Uri.with — returns a copy with the given components overridden. */
+	with(change: { scheme?: string; authority?: string; path?: string; query?: string; fragment?: string }): Uri {
+		return new Uri(
+			change.scheme ?? this.scheme,
+			change.authority ?? this.authority,
+			change.path ?? this.path,
+			change.query ?? this.query,
+			change.fragment ?? this.fragment,
+		);
+	}
+
 	toString(): string {
 		const q = this.query ? `?${this.query}` : '';
-		return `${this.scheme}://${this.authority}${this.path}${q}`;
+		const f = this.fragment ? `#${this.fragment}` : '';
+		return `${this.scheme}://${this.authority}${this.path}${q}${f}`;
 	}
 }
 

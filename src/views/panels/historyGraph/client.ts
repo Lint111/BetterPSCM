@@ -13,6 +13,12 @@
  */
 
 export const historyGraphClientJs = `
+// Debounce state for file-row diff opens. A double-click (or a graph-dot click
+// that forwards to the row, then a stray re-click) must not post 'openDiff'
+// twice for the same file — two concurrent diff opens of the same revision are
+// what triggered VS Code's "Cannot add model because it already exists" error.
+// Persists across renderFileList() re-renders because it's top-level scope.
+let lastDiffOpen = { key: '', at: 0 };
 function showLoading() {
 	document.getElementById('progressBar').classList.add('active');
 }
@@ -211,6 +217,12 @@ function renderFileList() {
 			if (selectedFile) selectedFile.classList.remove('selected');
 			item.classList.add('selected');
 			selectedFile = item;
+			// Drop a repeat open of the same file within 600ms (double-click /
+			// dot-forwarded click) so we never post two concurrent diff opens.
+			const diffKey = item.dataset.cs + ':' + item.dataset.path;
+			const now = Date.now();
+			if (diffKey === lastDiffOpen.key && now - lastDiffOpen.at < 600) return;
+			lastDiffOpen = { key: diffKey, at: now };
 			vscode.postMessage({
 				command: 'openDiff',
 				changesetId: parseInt(item.dataset.cs),
