@@ -6,6 +6,7 @@ import { join } from 'path';
 import { log, logError } from '../util/logger';
 import type { PlasticContext } from './context';
 import { guardCmArgs, CmGuardRejection } from './cmGuard';
+import { buildCmSpawn, decodeCmOutput, createCmStreamDecoder } from './cmEncoding';
 
 const CM_PATH_WIN = 'C:\\Program Files\\PlasticSCM5\\client\\cm.exe';
 const CM_PATH_UNIX = 'cm';
@@ -23,10 +24,35 @@ let workspaceRoot: string | undefined;
 
 const _activeChildren = new Set<import('child_process').ChildProcess>();
 
-/** Kill all active cm child processes. Used during branch switch cancellation. */
+/**
+ * Kill all active cm child processes. Used during branch switch cancellation.
+ *
+ * On Windows the tracked child is the `cmd.exe` UTF-8 launcher (see
+ * cmEncoding.ts), not cm itself, and Windows does not propagate a kill to
+ * grandchildren. Killing only the launcher would orphan a running `cm.exe`,
+ * which then keeps holding workspace locks — precisely the state cancellation
+ * is meant to escape. `taskkill /T` terminates the whole process tree, so the
+ * real cm process dies with its launcher.
+ */
 export function killActiveChildren(): void {
 	for (const child of _activeChildren) {
-		try { child.kill('SIGTERM'); } catch { /* already exited */ }
+		try {
+			if (process.platform === 'win32' && child.pid !== undefined) {
+				// /T = tree, /F = force. Detached and fully ignored: this is a
+				// best-effort cleanup and must never throw into the caller or
+				// keep the event loop alive.
+				const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+					windowsHide: true,
+					stdio: 'ignore',
+				});
+				killer.on('error', () => { /* taskkill missing — fall through below */ });
+				killer.unref();
+			}
+			// Always signal the tracked child directly too: this is the only
+			// path on non-Windows, and on Windows it covers the case where the
+			// launcher was bypassed (buildCmSpawn's write-failure fallback).
+			child.kill('SIGTERM');
+		} catch { /* already exited */ }
 	}
 	_activeChildren.clear();
 }
@@ -260,6 +286,14 @@ function execCmToFileRaw(
 ): Promise<string | undefined> {
 	const tempPath = join(tmpdir(), `plastic-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
 	return new Promise((resolve) => {
+		// NOTE: deliberately NOT routed through the UTF-8 launcher.
+		// This path only ever runs `cm cat --raw`, which streams raw FILE bytes
+		// (including binary assets — .png, .fbx, .unity). Those bytes are piped
+		// straight to disk without decoding, so they never pass through the
+		// console encoder that corrupts text output, and forcing a code page
+		// here could only risk perturbing binary content. Text-encoding
+		// correctness for revision content is handled separately by
+		// `catRevision`'s `cm cat --file=<temp>` strategy (GitHub issue #1).
 		const proc = spawn(binary, args.map(toCmArg), {
 			cwd,
 			windowsHide: true,
@@ -268,14 +302,14 @@ function execCmToFileRaw(
 		});
 		const out = createWriteStream(tempPath);
 		proc.stdout.pipe(out);
-		let stderr = '';
-		proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+		const stderrChunks: Buffer[] = [];
+		proc.stderr.on('data', (chunk: Buffer) => { stderrChunks.push(chunk); });
 		proc.on('close', (code) => {
 			out.end();
 			if (code === 0) {
 				resolve(tempPath);
 			} else {
-				log(`[execCmToFile] failed (exit ${code}): ${stderr}`);
+				log(`[execCmToFile] failed (exit ${code}): ${decodeCmOutput(Buffer.concat(stderrChunks))}`);
 				unlink(tempPath).catch(() => {});
 				resolve(undefined);
 			}
@@ -342,20 +376,28 @@ function execCmStreamingRaw(
 ): Promise<CmResult> {
 	return new Promise((resolve, reject) => {
 		const effectiveCwd = cwdOverride ?? workspaceRoot;
-		const proc = spawn(binary, args, {
+		// Same UTF-8 launcher as the buffered path — see cmEncoding.ts.
+		const spawnPlan = buildCmSpawn(binary, args);
+		const proc = spawn(spawnPlan.command, spawnPlan.args, {
 			cwd: effectiveCwd,
 			windowsHide: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env: { ...process.env, ...CM_HEADLESS_ENV },
 		});
 		let stdoutBuf = '';
-		let stderr = '';
-		let stdoutTotal = '';
+		// Keep the raw bytes so the final aggregate can be decoded with full
+		// whole-stream knowledge (UTF-8 validity is not a per-chunk property).
+		const stdoutChunks: Buffer[] = [];
+		const stderrChunks: Buffer[] = [];
+		// Per-line callbacks need text immediately, so they use an incremental
+		// decoder that holds partial multi-byte sequences across chunk
+		// boundaries. A plain chunk.toString('utf8') would corrupt any
+		// codepoint split across two reads.
+		const lineDecoder = createCmStreamDecoder();
 
 		proc.stdout.on('data', (chunk: Buffer) => {
-			const text = chunk.toString('utf8');
-			stdoutTotal += text;
-			stdoutBuf += text;
+			stdoutChunks.push(chunk);
+			stdoutBuf += lineDecoder.write(chunk);
 			let idx: number;
 			while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
 				const line = stdoutBuf.slice(0, idx).replace(/\r$/, '');
@@ -363,14 +405,20 @@ function execCmStreamingRaw(
 				try { onLine(line); } catch { /* swallow — never crash the wrapper */ }
 			}
 		});
-		proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+		proc.stderr.on('data', (chunk: Buffer) => { stderrChunks.push(chunk); });
 
 		proc.on('close', (code) => {
-			// Flush any trailing partial line so single-line outputs aren't lost.
+			// Flush any bytes the decoder was still holding, then emit the
+			// trailing partial line so single-line outputs aren't lost.
+			stdoutBuf += lineDecoder.end();
 			if (stdoutBuf.length > 0) {
 				try { onLine(stdoutBuf.replace(/\r$/, '')); } catch { /* ignore */ }
 			}
-			resolve({ stdout: stdoutTotal, stderr, exitCode: code ?? 0 });
+			resolve({
+				stdout: decodeCmOutput(Buffer.concat(stdoutChunks)),
+				stderr: decodeCmOutput(Buffer.concat(stderrChunks)),
+				exitCode: code ?? 0,
+			});
 		});
 		proc.on('error', (err) => {
 			reject(err);
@@ -409,10 +457,16 @@ function execCmRaw(
 			windowsHide?: boolean;
 			maxBuffer?: number;
 			env?: NodeJS.ProcessEnv;
+			encoding: 'buffer';
 		} = {
 			windowsHide: true,
 			// Merge headless env vars with the current process environment
 			env: { ...process.env, ...CM_HEADLESS_ENV },
+			// Capture RAW BYTES, never a pre-decoded string. Letting execFile
+			// decode would bake in a UTF-8 assumption that silently replaces
+			// any non-UTF-8 byte with U+FFFD — unrecoverable. We decode
+			// explicitly below via decodeCmOutput. See cmEncoding.ts.
+			encoding: 'buffer',
 		};
 		// Explicit override (from PlasticContext) takes precedence over the
 		// module-level workspaceRoot so scoped calls don't leak each other's cwd.
@@ -423,10 +477,17 @@ function execCmRaw(
 		if (maxBuffer) {
 			opts.maxBuffer = maxBuffer;
 		}
-		const child = execFile(binary, args, opts, (err, stdout, stderr) => {
+		// Route through the UTF-8 launcher on Windows so cm stops substituting
+		// `?` for characters outside the active console code page.
+		const spawnPlan = buildCmSpawn(binary, args);
+		const child = execFile(spawnPlan.command, spawnPlan.args, opts, (err, stdout, stderr) => {
 			_activeChildren.delete(child);
+			// stdout/stderr are Buffers here (encoding: 'buffer'); decode them
+			// deliberately so multi-byte text survives intact.
+			const outText = decodeCmOutput(stdout as unknown as Buffer);
+			const errText = decodeCmOutput(stderr as unknown as Buffer);
 			if (err && ((err as any).killed || (err as any).signal === 'SIGTERM')) {
-				resolve({ stdout: stdout ?? '', stderr: stderr ?? '', exitCode: 1 });
+				resolve({ stdout: outText, stderr: errText, exitCode: 1 });
 				return;
 			}
 			if (err && !('code' in err)) {
@@ -434,8 +495,8 @@ function execCmRaw(
 				return;
 			}
 			resolve({
-				stdout: stdout ?? '',
-				stderr: stderr ?? '',
+				stdout: outText,
+				stderr: errText,
 				exitCode: (err as any)?.code ?? 0,
 			});
 		});

@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.7.4] - 2026-07-25
+
+Fixes non-English text showing as `?` throughout the extension — the
+history graph panel most visibly. Follow-up to GitHub issue #1, which
+0.5.1 fixed only for the diff view.
+
+**Headline:**
+- **The corruption was never diff-specific.** `cm.exe` re-encodes *all*
+  of its stdout through the active Windows console code page (commonly
+  850 or 1252). Any character that code page can't represent is replaced
+  with `?` **inside cm.exe**, before a single byte reaches the extension.
+  0.5.1 sidestepped this for `cm cat` by writing revision content to a
+  temp file (`cm cat --file=`), which bypasses stdout entirely — but
+  every *other* command still parsed text off stdout. @zzxiang reported
+  the leftover on 2026-07-23: Japanese renders correctly in diffs now,
+  but the GRAPH panel is still full of question marks.
+- **Fixed generically, at the spawn — not per-parser.** Around twenty
+  `--format=` call sites parse free-form user text (`{comment}`,
+  `{owner}`, `{path}`, `{title}`, blame `{content}`), so the fix lands at
+  the two chokepoints every cm invocation already funnels through:
+  `execCmRaw` and `execCmStreamingRaw` in `src/core/cmCli.ts`.
+- **New `src/core/cmEncoding.ts`** with the two halves the fix needs:
+  - `buildCmSpawn` runs cm on Windows via a generated launcher batch
+    (`chcp 65001` then `%*`). The code page has to be set in the *same*
+    command session as cm — setting it from a separate process has no
+    effect on later siblings. Measured on a stock Windows box, a .NET
+    console app printing `変更 café` emits `63 63 20 63 61 66 82`
+    ("?? caf\x82") without the launcher and correct UTF-8 with it.
+    Arguments are forwarded as ordinary argv entries, so format strings
+    containing `|` and paths containing spaces need no shell escaping.
+  - `decodeCmOutput` captures raw bytes (`encoding: 'buffer'`) and
+    decodes deliberately: strict UTF-8, falling back to latin1 only when
+    the bytes provably aren't UTF-8. Letting `execFile` pre-decode would
+    replace every undecodable byte with U+FFFD and destroy it — the
+    fallback keeps the text recoverable instead.
+  - `createCmStreamDecoder` holds partial multi-byte sequences across
+    chunk boundaries, so `cm update` progress lines can't be corrupted by
+    a codepoint that straddles two reads.
+- **Not just cosmetic.** `deleteLabel` reads a label name off stdout and
+  feeds it straight back into `cm label delete`, and `parseLockListBare`'s
+  owner regex silently *drops* non-ASCII owners entirely.
+- **`killActiveChildren` hardened** — on Windows the tracked child is now
+  the launcher, and Windows doesn't cascade kills to grandchildren, so
+  branch-switch cancellation uses `taskkill /T` to take down the whole
+  tree. Without this a cancelled switch would orphan a `cm.exe` still
+  holding workspace locks.
+- **`cm cat --raw` deliberately excluded** — that path pipes raw *file*
+  bytes (including binary assets) straight to disk without decoding, so
+  it never touches the console encoder and must not be code-page-wrapped.
+
+Affected surfaces: history graph, branches tree, file history, blame,
+labels, locks, code reviews, merge paths, and status paths.
+
+Unit 866 → 893 (+27): byte-accurate decode, the non-UTF-8 latin1
+fallback, BOM stripping, split-codepoint stream reassembly, launcher
+construction and its write-failure fallback, plus end-to-end coverage of
+the real spawn layer (previously untested — the other suites mock
+`cmCli` wholesale). The decode and streaming guards were each verified to
+fail when the corresponding fix is reverted.
+
 ## [0.7.3] - 2026-06-10
 
 Fixes the `ModelService: Cannot add model because it already exists!`
