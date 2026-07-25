@@ -185,27 +185,28 @@ describe('cmEncoding — buildCmSpawn', () => {
 
 	it('falls back to spawning cm directly if the launcher cannot be written', async () => {
 		setPlatform('win32');
-		// Force the launcher write to fail by pointing TMPDIR at a path that
-		// cannot be created (an existing FILE cannot also be a directory).
-		const { writeFileSync: realWrite, mkdtempSync } = await import('fs');
+		// Point the launcher dir at an existing FILE. Creating a subdirectory
+		// under a regular file fails on every platform, so this exercises the
+		// fallback deterministically. (Steering the temp dir via TMPDIR would
+		// not work here — os.tmpdir() ignores it on Windows, which is exactly
+		// how the first version of this test passed on Linux and failed on
+		// Windows.)
+		const { writeFileSync: realWrite, mkdtempSync, rmSync } = await import('fs');
 		const { join: joinPath } = await import('path');
 		const { tmpdir: realTmpdir } = await import('os');
 		const scratch = mkdtempSync(joinPath(realTmpdir(), 'bpscm-enc-'));
 		const blocker = joinPath(scratch, 'blocker');
 		realWrite(blocker, 'not a directory');
 
-		const prevTmp = process.env.TMPDIR;
-		// os.tmpdir() honours TMPDIR on POSIX; mkdir under a regular file fails.
-		process.env.TMPDIR = blocker;
 		try {
-			resetCmEncodingState();
+			resetCmEncodingState(blocker);
 			const plan = buildCmSpawn('cm.exe', ['status']);
 			// Degraded encoding is preferable to no source control at all.
 			expect(plan.command).toBe('cm.exe');
 			expect(plan.args).toEqual(['status']);
 		} finally {
-			if (prevTmp === undefined) delete process.env.TMPDIR;
-			else process.env.TMPDIR = prevTmp;
+			resetCmEncodingState();
+			rmSync(scratch, { recursive: true, force: true });
 		}
 	});
 });

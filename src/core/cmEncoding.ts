@@ -77,6 +77,14 @@ const LAUNCHER_BODY = ['@echo off', `chcp ${CP_UTF8} >nul`, '%*', ''].join('\r\n
 let launcherPath: string | undefined;
 
 /**
+ * Directory the launcher is written into. Defaults to the OS temp dir; tests
+ * override it to exercise the write-failure fallback deterministically on
+ * every platform (env vars like TMPDIR are POSIX-only, so steering the temp
+ * dir that way silently does nothing on Windows).
+ */
+let launcherDir: string | undefined;
+
+/**
  * Create (or reuse) the UTF-8 launcher batch file and return its path.
  * Returns `undefined` if it cannot be written, so callers fall back to spawning
  * cm directly — degraded encoding is far better than no source control.
@@ -84,7 +92,7 @@ let launcherPath: string | undefined;
 function ensureLauncher(): string | undefined {
 	if (launcherPath) return launcherPath;
 	try {
-		const dir = join(tmpdir(), 'bpscm');
+		const dir = join(launcherDir ?? tmpdir(), 'bpscm');
 		mkdirSync(dir, { recursive: true });
 		const path = join(dir, 'cm-utf8.bat');
 		// Rewritten every process start: cheap, and self-heals a truncated or
@@ -97,9 +105,14 @@ function ensureLauncher(): string | undefined {
 	}
 }
 
-/** Test seam: forget the cached launcher so the next call rewrites it. */
-export function resetCmEncodingState(): void {
+/**
+ * Test seam: forget the cached launcher so the next call rewrites it.
+ * Pass `dir` to redirect where the launcher is written (used to simulate an
+ * unwritable location); omit it to restore the default OS temp dir.
+ */
+export function resetCmEncodingState(dir?: string): void {
 	launcherPath = undefined;
+	launcherDir = dir;
 }
 
 /**
