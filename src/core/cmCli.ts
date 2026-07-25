@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'child_process';
+import { execFile, execFileSync, spawn } from 'child_process';
 import { createWriteStream } from 'fs';
 import { unlink } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -38,19 +38,33 @@ export function killActiveChildren(): void {
 	for (const child of _activeChildren) {
 		try {
 			if (process.platform === 'win32' && child.pid !== undefined) {
-				// /T = tree, /F = force. Detached and fully ignored: this is a
-				// best-effort cleanup and must never throw into the caller or
-				// keep the event loop alive.
-				const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+				// /T = tree, /F = force.
+				//
+				// This MUST be synchronous and MUST complete before we signal the
+				// tracked child. The tracked process is the cmd.exe launcher, and
+				// the real cm.exe runs as its grandchild holding the SAME inherited
+				// stdio pipes. `execFile` only invokes its callback once those pipes
+				// close — so killing cmd.exe first leaves cm alive holding them open,
+				// and the exec promise never settles (the call hangs forever).
+				// Killing the whole tree first closes every handle, after which the
+				// callback fires normally.
+				//
+				// execFileSync throws on a non-zero exit (e.g. the process already
+				// exited, or taskkill is unavailable); that is a best-effort outcome,
+				// so it is swallowed by the surrounding catch. Unlike spawn(), it
+				// cannot emit an unhandled 'error' event and crash the host.
+				execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
 					windowsHide: true,
 					stdio: 'ignore',
+					timeout: 5000,
 				});
-				killer.on('error', () => { /* taskkill missing — fall through below */ });
-				killer.unref();
 			}
-			// Always signal the tracked child directly too: this is the only
-			// path on non-Windows, and on Windows it covers the case where the
-			// launcher was bypassed (buildCmSpawn's write-failure fallback).
+		} catch { /* taskkill unavailable or process already gone — fall through */ }
+		try {
+			// Signal the tracked child directly too. On non-Windows this is the
+			// only mechanism; on Windows it is a no-op when taskkill already
+			// reaped the tree, and the real kill when the launcher was bypassed
+			// (buildCmSpawn's write-failure fallback) or taskkill was missing.
 			child.kill('SIGTERM');
 		} catch { /* already exited */ }
 	}

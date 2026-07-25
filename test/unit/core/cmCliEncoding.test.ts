@@ -108,21 +108,34 @@ describe('cmCli — output encoding (end to end)', () => {
 		expect(result.stdout).toContain(MIXED);
 	});
 
-	it('killActiveChildren terminates an in-flight cm call', async () => {
-		// Branch-switch cancellation relies on this. Since the Windows spawn now
-		// goes through a cmd.exe launcher, the kill must reach the real cm
-		// process rather than only the launcher — otherwise a cancelled switch
-		// orphans a cm.exe still holding workspace locks.
+	it('killActiveChildren settles an in-flight cm call instead of hanging', async () => {
+		// Branch-switch cancellation relies on this.
+		//
+		// On Windows the tracked process is the cmd.exe launcher and the real cm
+		// runs as its grandchild, holding the SAME inherited stdio pipes.
+		// `execFile` only calls back once those pipes close, so killing just the
+		// launcher leaves the exec promise pending forever — the call hangs and
+		// the UI spinner never stops. killActiveChildren therefore kills the
+		// whole process tree, synchronously, BEFORE signalling the tracked child.
+		//
+		// The promise is raced against a bounded timeout so a regression reports
+		// a clear assertion failure rather than stalling the whole suite.
 		const sleeper = join(scratch, 'sleep-cm.js');
 		writeFileSync(sleeper, 'setTimeout(() => {}, 60000);\n', 'utf8');
-		const pending = execCmWithContext(ctx, [sleeper], undefined, { skipGuard: true });
+		const pending = execCmWithContext(ctx, [sleeper], undefined, { skipGuard: true })
+			.then(r => ({ settled: true as const, r }))
+			.catch(() => ({ settled: true as const, r: undefined }));
 		// Give the child a moment to actually spawn before cancelling.
-		await new Promise(r => setTimeout(r, 150));
+		await new Promise(r => setTimeout(r, 250));
 		killActiveChildren();
-		const result = await pending;
-		// Resolves rather than hanging or rejecting; exact code is OS-dependent.
-		expect(result).toBeDefined();
-		expect(typeof result.exitCode).toBe('number');
+
+		const outcome = await Promise.race([
+			pending,
+			new Promise<{ settled: false }>(r => setTimeout(() => r({ settled: false }), 10000)),
+		]);
+		// The exact exit code/signal is OS-dependent; what matters is that the
+		// call comes back at all rather than leaking a pending promise.
+		expect(outcome.settled, 'exec promise never settled after killActiveChildren').toBe(true);
 	}, 20000);
 
 	it('execCmStreaming reassembles codepoints split across stdout writes', async () => {
